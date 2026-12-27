@@ -27,6 +27,7 @@ class ScrcpySession(
     @Volatile private var sessionJob: Job? = null
     @Volatile private var stoppedByUser = false
     @Volatile private var socketsConnected = false
+    @Volatile private var videoStarted = false
     @Volatile private var errorReported = false
     private val recentSentToDevice = java.util.Collections.synchronizedMap(
         object : java.util.LinkedHashMap<String, Long>(16, 0.75f, false) {
@@ -98,12 +99,13 @@ class ScrcpySession(
         stoppedByUser = false
         socketsConnected = false
         errorReported = false
+        videoStarted = false
 
         sessionJob = sessionScope.launch {
             try {
                 awaitPreviousTeardown()
                 runCatching {
-                    val killStream = client.open("shell:pkill -f com.genymobile.scrcpy.Server || killall com.genymobile.scrcpy.Server")
+                    val killStream = client.open("shell:${Constants.scrcpyKillCommand(Constants.SCRCPY_SCID_MIRROR)}")
                     val buf = ByteArray(128)
                     runCatching { killStream.read(buf) }
                     killStream.close()
@@ -114,10 +116,15 @@ class ScrcpySession(
                     context.assets.open("scrcpy-server.jar").use { input ->
                         client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/scrcpy-server.jar")
                     }
+                    // The launcher class lives in the agent jar; pushed under its own name so that
+                    // other screens replacing diox-agent.jar never touch a running session.
+                    context.assets.open("diox-agent.jar").use { input ->
+                        client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/${Constants.SCRCPY_LAUNCHER_JAR}")
+                    }
                 }
                 AppLogger.i(TAG_CLIENT, "Step 1 Complete: Asset pushed successfully")
 
-                val serverCmd = "CLASSPATH=${Constants.DEVICE_TMP_DIR}/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server ${Constants.SCRCPY_SERVER_VERSION} ${config.toServerArgs()}"
+                val serverCmd = Constants.scrcpyServerCommand(Constants.SCRCPY_SCID_MIRROR, config.toServerArgs())
                 AppLogger.i(TAG_CLIENT, "Step 2: Executing server command: $serverCmd")
 
                 launch {
@@ -172,21 +179,21 @@ class ScrcpySession(
                 // Sockets are accepted in order: video (if enabled), audio (if enabled), control (if enabled)
                 if (config.videoEnabled) {
                     AppLogger.i(TAG_CLIENT, "Step 3: Connecting to video socket...")
-                    videoStream = connectSocket(AdbEndpoint.LocalAbstract("scrcpy"), 25, 200)
+                    videoStream = connectSocket(AdbEndpoint.LocalAbstract(Constants.scrcpySocketName(Constants.SCRCPY_SCID_MIRROR)), 25, 200)
                         ?: throw Exception("Failed to connect to scrcpy video socket after retries")
                     socketsConnected = true
                 }
 
                 if (config.audioEnabled) {
                     AppLogger.i(TAG_CLIENT, "Step 3.x: Connecting to audio socket...")
-                    audioStream = connectSocket(AdbEndpoint.LocalAbstract("scrcpy"), 25, 200)
+                    audioStream = connectSocket(AdbEndpoint.LocalAbstract(Constants.scrcpySocketName(Constants.SCRCPY_SCID_MIRROR)), 25, 200)
                         ?: throw Exception("Failed to connect to scrcpy audio socket after retries")
                     socketsConnected = true
                 }
 
                 if (config.controlEnabled) {
                     AppLogger.i(TAG_CLIENT, "Step 3.x: Connecting to control socket...")
-                    controlStream = connectSocket(AdbEndpoint.LocalAbstract("scrcpy"), 25, 200)
+                    controlStream = connectSocket(AdbEndpoint.LocalAbstract(Constants.scrcpySocketName(Constants.SCRCPY_SCID_MIRROR)), 25, 200)
                         ?: throw Exception("Failed to connect to scrcpy control socket after retries")
                     socketsConnected = true
                 }
@@ -247,6 +254,7 @@ class ScrcpySession(
                         onDimensionsParsed = { w, h ->
                             videoWidth = w
                             videoHeight = h
+                            videoStarted = true
                             onDimensions(w, h)
                         },
                         isStoppedByUser = { stoppedByUser }
@@ -317,6 +325,9 @@ class ScrcpySession(
     }
 
     fun sendResetVideo() {
+        // The server crashes if asked to reset a capture it has not created yet. Before the first
+        // frame a reset is also pointless: the stream always begins with a keyframe.
+        if (!videoStarted) return
         control?.sendResetVideo()
     }
 
@@ -513,7 +524,7 @@ class ScrcpySession(
 
         // Request a fresh keyframe from the encoder so recording starts on a clean IDR frame
         if (config.videoEnabled && config.controlEnabled) {
-            control?.sendResetVideo()
+            sendResetVideo()
         }
 
         AppLogger.i(TAG_CLIENT, "Recording started: ${outputFile.absolutePath}")
