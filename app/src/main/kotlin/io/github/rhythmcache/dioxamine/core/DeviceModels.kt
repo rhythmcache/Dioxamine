@@ -82,9 +82,21 @@ data class ShellExecResult(
     val exitCode: Int = 0
 )
 
-suspend fun AdbClient.executeShellResult(command: String, supportsShellV2: Boolean): ShellExecResult {
+/** Quotes [arg] so a POSIX shell treats it as exactly one literal word. */
+fun shellQuote(arg: String): String = "'" + arg.replace("'", "'\\''") + "'"
+
+const val DEFAULT_SHELL_TIMEOUT_MS = 10_000L
+
+/** For commands whose duration depends on the amount of data: installs, recursive deletes, moves. */
+const val LONG_SHELL_TIMEOUT_MS = 15 * 60_000L
+
+suspend fun AdbClient.executeShellResult(
+    command: String,
+    supportsShellV2: Boolean,
+    timeoutMs: Long = DEFAULT_SHELL_TIMEOUT_MS,
+): ShellExecResult {
     return try {
-        kotlinx.coroutines.withTimeout(10_000) {
+        kotlinx.coroutines.withTimeout(timeoutMs) {
             if (supportsShellV2 && deviceMode != AdbDeviceMode.RECOVERY) {
                 try {
                     val result = shell(command)
@@ -98,6 +110,9 @@ suspend fun AdbClient.executeShellResult(command: String, supportsShellV2: Boole
                         isSuccess = result.isSuccess,
                         exitCode = result.exitCode
                     )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    // Timed out or cancelled: never run the command a second time.
+                    throw e
                 } catch (_: Exception) {
                     open("shell:$command").use { stream ->
                         val bytes = stream.readToEnd()
@@ -126,8 +141,12 @@ suspend fun AdbClient.executeShellResult(command: String, supportsShellV2: Boole
     }
 }
 
-suspend fun AdbClient.executeShell(command: String, supportsShellV2: Boolean): String {
-    val res = executeShellResult(command, supportsShellV2)
+suspend fun AdbClient.executeShell(
+    command: String,
+    supportsShellV2: Boolean,
+    timeoutMs: Long = DEFAULT_SHELL_TIMEOUT_MS,
+): String {
+    val res = executeShellResult(command, supportsShellV2, timeoutMs)
     return if (res.isSuccess) {
         res.output
     } else {
