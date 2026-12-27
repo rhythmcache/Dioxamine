@@ -988,4 +988,5 @@
     <string name="settings_notif_perm_denied_warning">Notification permission denied. Background status notification will not be visible.</string>
     <string name="plugin_force_exit_prompt">Press back once more to force exit plugin</string>
     <string name="plugin_force_exit_done">Exited plugin</string>
+    <string name="remote_control_text_failed">The device did not accept this text. Only basic Latin characters are supported here.</string>
 </resources>
