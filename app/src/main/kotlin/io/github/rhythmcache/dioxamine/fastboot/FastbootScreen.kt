@@ -1,5 +1,6 @@
 package io.github.rhythmcache.dioxamine.fastboot
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -326,6 +327,10 @@ private val tileSpecs = listOf(
 fun FastbootActionsTab(vm: FastbootViewModel) {
     var activeSubScreen by remember { mutableStateOf<FastbootSubScreen>(FastbootSubScreen.TilesList) }
     val isConnected = vm.isConnected
+
+    BackHandler(enabled = activeSubScreen != FastbootSubScreen.TilesList) {
+        activeSubScreen = FastbootSubScreen.TilesList
+    }
 
     when (val screen = activeSubScreen) {
         FastbootSubScreen.TilesList -> {
