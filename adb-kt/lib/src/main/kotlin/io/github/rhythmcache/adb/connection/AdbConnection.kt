@@ -327,11 +327,15 @@ class AdbConnection private constructor(
         val localId = nextLocalId()
         val shared = StreamShared(maxPayload = maxPayload)
 
+        // Keep our own reference: the reader clears shared.openSignal as soon as the
+        // reply arrives, which can happen before the await below is reached.
+        val openSignal = checkNotNull(shared.openSignal)
+
         openChannel.send(StreamReg(localId, service, shared))
 
         val remoteId =
             withTimeoutOrNull(openTimeoutMs) {
-                shared.openSignal!!.await()
+                openSignal.await()
             } ?: run {
                 sharedCmdChannel.trySend(StreamCmd.AbortOpen(localId))
                 throw AdbException.Timeout("Failed to open stream for '$service': timeout")
