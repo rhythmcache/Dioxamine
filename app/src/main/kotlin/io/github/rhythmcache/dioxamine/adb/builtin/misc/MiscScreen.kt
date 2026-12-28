@@ -34,6 +34,7 @@ import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.adb.builtin.AdbActionTile
 import io.github.rhythmcache.dioxamine.core.executeShell
 import io.github.rhythmcache.dioxamine.core.executeShellResult
+import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,9 +56,7 @@ enum class MiscDialogType {
     OPEN_URL
 }
 
-private fun escapeShellArg(arg: String): String {
-    return "'" + arg.replace("'", "'\\''") + "'"
-}
+private fun escapeShellArg(arg: String): String = shellQuote(arg)
 
 @Composable
 fun MiscTile(

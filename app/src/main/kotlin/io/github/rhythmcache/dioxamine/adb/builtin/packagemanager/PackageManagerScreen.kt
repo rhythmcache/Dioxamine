@@ -42,7 +42,9 @@ import io.github.rhythmcache.dioxamine.adb.readExactly
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import io.github.rhythmcache.dioxamine.core.Constants
 import io.github.rhythmcache.dioxamine.core.FileUtils
+import io.github.rhythmcache.dioxamine.core.LONG_SHELL_TIMEOUT_MS
 import io.github.rhythmcache.dioxamine.core.executeShell
+import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,6 +80,8 @@ fun PackageManagerScreen(
 
     val appList = remember { mutableStateListOf<AppPackageItem>() }
     var isLoading by remember { mutableStateOf(false) }
+    // Bumped after a successful install so the list picks up the new app.
+    var installCount by remember { mutableStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf(AppFilter.ALL) }
@@ -92,10 +96,11 @@ fun PackageManagerScreen(
 
     var selectedAppForPull by remember { mutableStateOf<AppPackageItem?>(null) }
 
-    val allCount = remember(appList.size) { appList.size }
-    val userCount = remember(appList.size) { appList.count { !it.isSystem } }
-    val systemCount = remember(appList.size) { appList.count { it.isSystem } }
-    val disabledCount = remember(appList.size) { appList.count { !it.isEnabled } }
+    // derivedStateOf also notices changed rows, not only added or removed ones.
+    val allCount by remember { derivedStateOf { appList.size } }
+    val userCount by remember { derivedStateOf { appList.count { !it.isSystem } } }
+    val systemCount by remember { derivedStateOf { appList.count { it.isSystem } } }
+    val disabledCount by remember { derivedStateOf { appList.count { !it.isEnabled } } }
 
     val pullLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
@@ -257,7 +262,9 @@ fun PackageManagerScreen(
             try {
                 val copiedFiles = mutableListOf<File>()
                 for (uri in uris) {
-                    val displayName = FileUtils.resolveDisplayName(context, uri, fallbackToLastPathSegment = true) ?: "temp_${copiedFiles.size}.apk"
+                    val displayName = FileUtils.resolveDisplayName(context, uri, fallbackToLastPathSegment = true)
+                        ?.substringAfterLast('/')?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+                        ?: "temp_${copiedFiles.size}.apk"
                     val targetFile = File(tempDir, displayName)
                     context.contentResolver.openInputStream(uri)?.use { input ->
                         FileOutputStream(targetFile).use { output ->
@@ -293,11 +300,12 @@ fun PackageManagerScreen(
                     apkFile.inputStream().use { input ->
                         client.sync.push(input, remotePath)
                     }
-                    val output = client.executeShell("pm install -r $remotePath", activeConn.supportsShellV2)
+                    val output = client.executeShell("pm install -r $remotePath", activeConn.supportsShellV2, LONG_SHELL_TIMEOUT_MS)
                     client.executeShell("rm -f $remotePath", activeConn.supportsShellV2)
 
                     if (output.contains("Success", ignoreCase = true)) {
                         withContext(Dispatchers.Main) {
+                            installCount++
                             Toast.makeText(context, context.getString(R.string.pkg_manager_install_success), Toast.LENGTH_SHORT).show()
                         }
                     } else {
@@ -320,16 +328,18 @@ fun PackageManagerScreen(
                             ?: throw Exception("Failed to parse session ID from: $createOutput")
 
                         copiedFiles.forEachIndexed { index, file ->
-                            val writeCmd = "pm install-write $sessionId ${index}_${file.name} $remoteDir/${file.name}"
-                            val writeOut = client.executeShell(writeCmd, activeConn.supportsShellV2)
-                            if (!writeOut.contains("Success", ignoreCase = true) && writeOut.isNotBlank()) {
-                                AppLogger.w("PkgManager", "pm install-write output: $writeOut")
+                            val writeCmd = "pm install-write $sessionId split_$index.apk ${shellQuote("$remoteDir/${file.name}")}"
+                            val writeOut = client.executeShell(writeCmd, activeConn.supportsShellV2, LONG_SHELL_TIMEOUT_MS)
+                            if (!writeOut.contains("Success", ignoreCase = true)) {
+                                client.executeShell("pm install-abandon $sessionId", activeConn.supportsShellV2)
+                                throw Exception(writeOut.ifBlank { "Failed to write ${file.name}" })
                             }
                         }
 
-                        val commitOutput = client.executeShell("pm install-commit $sessionId", activeConn.supportsShellV2)
+                        val commitOutput = client.executeShell("pm install-commit $sessionId", activeConn.supportsShellV2, LONG_SHELL_TIMEOUT_MS)
                         if (commitOutput.contains("Success", ignoreCase = true)) {
                             withContext(Dispatchers.Main) {
+                                installCount++
                                 Toast.makeText(context, context.getString(R.string.pkg_manager_install_success), Toast.LENGTH_SHORT).show()
                             }
                         } else {
@@ -433,7 +443,11 @@ fun PackageManagerScreen(
         }
     }
 
-    val filteredApps = remember(appList.size, searchQuery, selectedFilter) {
+    LaunchedEffect(installCount) {
+        if (installCount > 0) loadPackages()
+    }
+
+    val filteredApps by remember { derivedStateOf {
         appList.filter { app ->
             val matchesFilter = when (selectedFilter) {
                 AppFilter.ALL -> true
@@ -447,7 +461,7 @@ fun PackageManagerScreen(
 
             matchesFilter && matchesSearch
         }
-    }
+    } }
 
     BackHandler {
         if (selectedAppForInfo != null) {
@@ -674,7 +688,7 @@ fun PackageManagerScreen(
                     selectedAppForUninstall = null
                     if (client != null && activeConn != null) {
                         coroutineScope.launch(Dispatchers.IO) {
-                            val out = client.executeShell("pm uninstall ${appToUninstall.packageName}", activeConn.supportsShellV2)
+                            val out = client.executeShell("pm uninstall ${appToUninstall.packageName}", activeConn.supportsShellV2, LONG_SHELL_TIMEOUT_MS)
                             val success = out.contains("Success", ignoreCase = true)
                             withContext(Dispatchers.Main) {
                                 if (success) {

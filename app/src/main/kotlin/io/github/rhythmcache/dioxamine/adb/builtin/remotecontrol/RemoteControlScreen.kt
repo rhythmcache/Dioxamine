@@ -1,5 +1,6 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.remotecontrol
 
+import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -25,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -32,8 +34,11 @@ import androidx.compose.ui.unit.dp
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.core.executeShell
+import io.github.rhythmcache.dioxamine.core.executeShellResult
+import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,6 +47,7 @@ fun RemoteControlScreen(
     onBack: () -> Unit,
     onOpenTouchpad: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val client = vm.activeClient()
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
@@ -89,14 +95,18 @@ fun RemoteControlScreen(
         val activeClient = client ?: return
         if (text.isBlank()) return
         scope.launch(Dispatchers.IO) {
-            runCatching {
-                val escaped = text.replace(" ", "%s").replace("'", "\\'")
-                activeClient.executeShell("input text '$escaped'", supportsShellV2 = true)
+            val result = runCatching {
+                activeClient.executeShellResult("input text ${shellQuote(text.replace(" ", "%s"))}", supportsShellV2 = true)
+            }.getOrNull()
+            if (result?.isSuccess != true) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(context, context.getString(R.string.remote_control_text_failed), Toast.LENGTH_LONG).show()
+                }
             }
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = Modifier.fillMaxSize().imePadding()) {
         TopAppBar(
             windowInsets = WindowInsets(0, 0, 0, 0),
             title = {

@@ -1,5 +1,6 @@
 package io.github.rhythmcache.dioxamine.adb.discovery
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -39,6 +40,8 @@ fun QrPairingScreen(
     onBack: () -> Unit,
     onPairedAndDiscoverable: (host: String, port: Int) -> Unit,
 ) {
+    BackHandler(onBack = onBack)
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
