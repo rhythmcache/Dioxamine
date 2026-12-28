@@ -174,7 +174,7 @@ class UhidControlManager(
             try {
                 // Step 1: Clean up any stale scrcpy instances
                 runCatching {
-                    val killStream = client.open("shell:pkill -f com.genymobile.scrcpy.Server || killall com.genymobile.scrcpy.Server")
+                    val killStream = client.open("shell:${Constants.scrcpyKillCommand(Constants.SCRCPY_SCID_TOUCHPAD)}")
                     val buf = ByteArray(128)
                     runCatching { killStream.read(buf) }
                     killStream.close()
@@ -183,11 +183,11 @@ class UhidControlManager(
                 // Step 2: Push scrcpy-server asset
                 AppLogger.i(TAG, "Pushing scrcpy-server.jar...")
                 context.assets.open("scrcpy-server.jar").use { input ->
-                    client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/scrcpy-server.jar")
+                    client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/scrcpy-server-touchpad.jar")
                 }
 
                 // Step 3: Launch server in control-only mode
-                val serverCmd = "CLASSPATH=${Constants.DEVICE_TMP_DIR}/scrcpy-server.jar app_process / com.genymobile.scrcpy.Server ${Constants.SCRCPY_SERVER_VERSION} video=false audio=false control=true tunnel_forward=true cleanup=true send_dummy_byte=true"
+                val serverCmd = "CLASSPATH=${Constants.DEVICE_TMP_DIR}/scrcpy-server-touchpad.jar app_process / com.genymobile.scrcpy.Server ${Constants.SCRCPY_SERVER_VERSION} scid=${Constants.SCRCPY_SCID_TOUCHPAD} video=false audio=false control=true tunnel_forward=true cleanup=true send_dummy_byte=true"
                 AppLogger.i(TAG, "Starting server: $serverCmd")
 
                 launch {
@@ -214,7 +214,7 @@ class UhidControlManager(
                 for (attempt in 1..25) {
                     if (!isActive || !isRunning) break
                     try {
-                        stream = client.open(AdbEndpoint.LocalAbstract("scrcpy"))
+                        stream = client.open(AdbEndpoint.LocalAbstract(Constants.scrcpySocketName(Constants.SCRCPY_SCID_TOUCHPAD)))
                         break
                     } catch (_: Exception) {
                         delay(150)

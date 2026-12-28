@@ -723,3 +723,19 @@ public class DioxAgent {
         }
     }
 }
+
+/**
+ * Starts scrcpy-server with options taken from the SCRCPY_ARGS environment variable.
+ *
+ * <p>Some Samsung video encoders copy /proc/self/cmdline into a 256-byte buffer and abort with
+ * "stack corruption detected" when it is longer, so the options must not be on the command line.
+ * The process name must not contain "DioxAgent": the package manager kills those by name.
+ */
+class ScrcpyLauncher {
+    public static void main(String... ignored) throws Exception {
+        String[] options = System.getenv("SCRCPY_ARGS").trim().split(" +");
+        Class.forName("com.genymobile.scrcpy.Server")
+                .getMethod("main", String[].class)
+                .invoke(null, (Object) options);
+    }
+}
