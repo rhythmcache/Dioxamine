@@ -4,7 +4,7 @@ coroutines   = "1.11.0"
 okio         = "3.18.1"
 ktlint       = "14.2.0"
 spake2       = "v1.0.2"
-bouncycastle = "1.85"
+bouncycastle = "1.87"
 
 [libraries]
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
