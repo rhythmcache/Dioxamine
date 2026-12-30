@@ -1,8 +1,8 @@
 [versions]
-kotlin       = "2.4.10"
+kotlin       = "2.5.0"
 coroutines   = "1.11.0"
-okio         = "3.18.1"
-ktlint       = "14.2.0"
+okio         = "3.19.0"
+ktlint       = "15.0.1"
 spake2       = "v1.0.2"
 bouncycastle = "1.87"
 
