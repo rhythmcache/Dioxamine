@@ -79,8 +79,9 @@ class ScreencapViewModel(
                 try {
                     val baos = ByteArrayOutputStream()
                     val buffer = ByteArray(16384)
-                    var bytesRead: Int
-                    while (isActive && stream.read(buffer).also { bytesRead = it } > 0) {
+                    while (isActive) {
+                        val bytesRead = stream.read(buffer)
+                        if (bytesRead <= 0) break
                         baos.write(buffer, 0, bytesRead)
                     }
                     if (!isActive || captureGeneration != generation) {
