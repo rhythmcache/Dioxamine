@@ -36,6 +36,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.adb.readExactly
@@ -63,13 +65,15 @@ fun PackageManagerScreen(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+    val opsVm: PackageManagerOperationsViewModel = viewModel()
+    val activeOperation by opsVm.activeOperation.collectAsStateWithLifecycle()
+    val operationEvent by opsVm.latestEvent.collectAsStateWithLifecycle()
+    val activeDeviceId = vm.activeDeviceId
     val client = vm.activeClient()
-    val activeConn = vm.devices[vm.activeDeviceId]
+    val activeConn = vm.devices[activeDeviceId]
 
     val appList = remember { mutableStateListOf<AppPackageItem>() }
     var isLoading by remember { mutableStateOf(false) }
-    // Bumped after a successful install so the list picks up the new app.
-    var installCount by remember { mutableStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf(AppFilter.ALL) }
@@ -83,6 +87,7 @@ fun PackageManagerScreen(
     var operationProgressMsg by remember { mutableStateOf<String?>(null) }
 
     var selectedAppForPull by remember { mutableStateOf<AppPackageItem?>(null) }
+    var pendingInstallTarget by remember { mutableStateOf<PackageTargetHandle?>(null) }
 
     // derivedStateOf also notices changed rows, not only added or removed ones.
     val allCount by remember { derivedStateOf { appList.size } }
@@ -123,30 +128,10 @@ fun PackageManagerScreen(
     val installPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isEmpty() || client == null || activeConn == null) return@rememberLauncherForActivityResult
-
-        coroutineScope.launch(Dispatchers.IO) {
-            isOperating = true
-            operationProgressMsg = context.getString(R.string.pkg_manager_installing)
-
-            try {
-                PackageManagerHelpers.installPackages(context, client, activeConn.supportsShellV2, uris)
-                withContext(Dispatchers.Main) {
-                    installCount++
-                    Toast.makeText(context, context.getString(R.string.pkg_manager_install_success), Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                AppLogger.e("PkgManager", "Install failed", e)
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, context.getString(R.string.pkg_manager_install_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
-                }
-            } finally {
-                withContext(Dispatchers.Main) {
-                    isOperating = false
-                    operationProgressMsg = null
-                }
-            }
-        }
+        val target = pendingInstallTarget
+        pendingInstallTarget = null
+        if (uris.isEmpty() || target == null) return@rememberLauncherForActivityResult
+        opsVm.startInstall(context.applicationContext, target, uris)
     }
 
     var loadJob by remember { mutableStateOf<Job?>(null) }
@@ -199,8 +184,45 @@ fun PackageManagerScreen(
         }
     }
 
-    LaunchedEffect(installCount) {
-        if (installCount > 0) loadPackages()
+    LaunchedEffect(operationEvent, activeDeviceId) {
+        val event = operationEvent ?: return@LaunchedEffect
+        when (event) {
+            is PackageOperationEvent.InstallSucceeded -> {
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.pkg_manager_install_success)} (${event.deviceLabel})",
+                    Toast.LENGTH_SHORT
+                ).show()
+                if (PackageManagerOperationsViewModel.shouldRefreshForDevice(event, activeDeviceId)) {
+                    loadPackages()
+                }
+            }
+            is PackageOperationEvent.InstallFailed -> {
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.pkg_manager_install_failed, event.error)} (${event.deviceLabel})",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            is PackageOperationEvent.UninstallSucceeded -> {
+                if (PackageManagerOperationsViewModel.shouldRefreshForDevice(event, activeDeviceId)) {
+                    appList.removeAll { it.packageName == event.packageName }
+                }
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.pkg_manager_uninstall_success, event.appLabel)} (${event.deviceLabel})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            is PackageOperationEvent.UninstallFailed -> {
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.pkg_manager_uninstall_failed, event.error)} (${event.deviceLabel})",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        opsVm.consumeEvent(event.id)
     }
 
     val filteredApps by remember { derivedStateOf {
@@ -333,17 +355,39 @@ fun PackageManagerScreen(
                             }
                         }
 
-                        IconButton(onClick = { installPickerLauncher.launch(arrayOf("*/*")) }) {
+                        IconButton(
+                            enabled = activeOperation == null && client != null && activeConn != null,
+                            onClick = {
+                                val currentClient = client ?: return@IconButton
+                                val currentConn = activeConn ?: return@IconButton
+                                val currentId = activeDeviceId ?: return@IconButton
+                                pendingInstallTarget = AdbPackageTargetHandle(
+                                    deviceId = currentId,
+                                    deviceLabel = currentConn.label,
+                                    client = currentClient,
+                                    supportsShellV2 = currentConn.supportsShellV2
+                                )
+                                installPickerLauncher.launch(arrayOf("*/*"))
+                            }
+                        ) {
                             Icon(Icons.Default.Add, contentDescription = stringResource(R.string.pkg_manager_install_apks))
                         }
                     }
                 )
 
-                if (isLoading || isOperating) {
+                val activeOp = activeOperation
+                val progressText = operationProgressMsg ?: activeOp?.let { op ->
+                    val base = when (op.kind) {
+                        PackageOperationKind.INSTALL -> stringResource(R.string.pkg_manager_installing)
+                        PackageOperationKind.UNINSTALL -> stringResource(R.string.pkg_manager_action_uninstall)
+                    }
+                    "$base (${op.deviceLabel})"
+                }
+                if (isLoading || isOperating || activeOp != null) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    if (isOperating && operationProgressMsg != null) {
+                    if (progressText != null) {
                         Text(
-                            text = operationProgressMsg!!,
+                            text = progressText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -439,24 +483,23 @@ fun PackageManagerScreen(
             title = { Text(stringResource(R.string.pkg_manager_uninstall_confirm_title)) },
             text = { Text(stringResource(R.string.pkg_manager_uninstall_confirm_msg, app.label, app.packageName)) },
             confirmButton = {
-                TextButton(onClick = {
-                    val appToUninstall = app
-                    selectedAppForUninstall = null
-                    if (client != null && activeConn != null) {
-                        coroutineScope.launch(Dispatchers.IO) {
-                            val out = client.executeShell("pm uninstall ${appToUninstall.packageName}", activeConn.supportsShellV2, LONG_SHELL_TIMEOUT_MS)
-                            val success = out.contains("Success", ignoreCase = true)
-                            withContext(Dispatchers.Main) {
-                                if (success) {
-                                    appList.removeAll { it.packageName == appToUninstall.packageName }
-                                    Toast.makeText(context, context.getString(R.string.pkg_manager_uninstall_success, appToUninstall.label), Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, context.getString(R.string.pkg_manager_uninstall_failed, out.trim()), Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }
+                TextButton(
+                    enabled = activeOperation == null,
+                    onClick = {
+                        val appToUninstall = app
+                        selectedAppForUninstall = null
+                        val currentClient = client ?: return@TextButton
+                        val currentConn = activeConn ?: return@TextButton
+                        val currentId = activeDeviceId ?: return@TextButton
+                        val target = AdbPackageTargetHandle(
+                            deviceId = currentId,
+                            deviceLabel = currentConn.label,
+                            client = currentClient,
+                            supportsShellV2 = currentConn.supportsShellV2
+                        )
+                        opsVm.startUninstall(target, appToUninstall.packageName, appToUninstall.label)
                     }
-                }) {
+                ) {
                     Text(stringResource(R.string.pkg_manager_action_uninstall), color = MaterialTheme.colorScheme.error)
                 }
             },
