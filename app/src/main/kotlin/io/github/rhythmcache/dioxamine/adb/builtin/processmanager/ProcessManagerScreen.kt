@@ -1,12 +1,10 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.processmanager
 
-import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -21,186 +19,121 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
-import io.github.rhythmcache.dioxamine.core.AppLogger
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProcessManagerScreen(
     vm: AdbViewModel,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val client = vm.activeClient()
+    val owner = rememberViewModelStoreOwner()
 
-    val processClient = remember(client) {
-        client?.let { ProcessManagerClient(context, it) }
+    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+        ProcessManagerRoute(
+            client = client,
+            onBack = onBack,
+        )
+    }
+}
+
+@Composable
+private fun ProcessManagerRoute(
+    client: AdbClient?,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val procVm: ProcessManagerViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return ProcessManagerViewModel(
+                    appContext = context.applicationContext,
+                    initialClient = client,
+                ) as T
+            }
+        }
+    )
+    val state by procVm.uiState.collectAsState(context = Dispatchers.Main.immediate)
+
+    LaunchedEffect(client) {
+        procVm.updateClient(client)
     }
 
-    var memoryStats by remember { mutableStateOf<SystemMemoryStats?>(null) }
-    var processList by remember { mutableStateOf<List<ProcessItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(false) }
-    var isRefreshing by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf(ProcessFilter.ALL) }
-    var selectedSort by remember { mutableStateOf(ProcessSort.RAM_DESC) }
-    var sortDropdownExpanded by remember { mutableStateOf(false) }
-
-    val autoRefreshEnabled = true
-    var statsExpanded by remember { mutableStateOf(true) }
-    val iconCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
-
-    var targetAppForForceStop by remember { mutableStateOf<ProcessItem?>(null) }
-    var targetProcessForKill by remember { mutableStateOf<ProcessItem?>(null) }
-
-    var refreshJob by remember { mutableStateOf<Job?>(null) }
-    var iconJob by remember { mutableStateOf<Job?>(null) }
-
-    fun refreshProcesses(silent: Boolean = false) {
-        val pClient = processClient ?: return
-        refreshJob?.cancel()
-        refreshJob = coroutineScope.launch {
-            val currentJob = coroutineContext[Job]
-            if (!silent) {
-                if (processList.isEmpty()) isLoading = true else isRefreshing = true
-            }
-            errorMessage = null
-
-            try {
-                val (mem, procs) = pClient.fetchProcesses()
-                if (refreshJob !== currentJob) return@launch
-                memoryStats = mem
-                processList = procs
-                isLoading = false
-                isRefreshing = false
-
-                // Lazy load icons for apps, cancelling any prior icon job
-                iconJob?.cancel()
-                iconJob = launch(Dispatchers.IO) {
-                    val appsNeedingIcons = procs.filter {
-                        it.packageName.isNotBlank() && !iconCache.containsKey(it.packageName)
-                    }.distinctBy { it.packageName }
-
-                    for (app in appsNeedingIcons) {
-                        if (!isActive) break
-                        val iconBytes = runCatching { pClient.fetchIcon(app.packageName) }.getOrNull()
-                        if (!isActive) break
-                        if (iconBytes != null && iconBytes.isNotEmpty()) {
-                            val bitmap = runCatching {
-                                BitmapFactory.decodeByteArray(iconBytes, 0, iconBytes.size)?.asImageBitmap()
-                            }.getOrNull()
-                            if (bitmap != null && isActive) {
-                                withContext(Dispatchers.Main) {
-                                    iconCache[app.packageName] = bitmap
-                                }
-                            }
-                        } else if (isActive) {
-                            withContext(Dispatchers.Main) {
-                                iconCache[app.packageName] = null
-                            }
-                        }
+    LaunchedEffect(procVm) {
+        procVm.events.collect { event ->
+            when (event) {
+                is ProcessManagerUiEvent.ShowToast -> {
+                    val message = if (event.formatArgs.isEmpty()) {
+                        context.getString(event.messageRes)
+                    } else {
+                        context.getString(event.messageRes, *event.formatArgs.toTypedArray())
                     }
+                    val duration = if (event.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                    Toast.makeText(context, message, duration).show()
                 }
-            } catch (e: CancellationException) {
-                // Cooperative cancellation when navigating away or when superseded
-                throw e
-            } catch (err: Exception) {
-                if (refreshJob === currentJob) {
-                    isLoading = false
-                    isRefreshing = false
-                    errorMessage = err.message
-                    AppLogger.e("ProcessManagerScreen", "Failed to fetch processes: ${err.message}", err)
-                }
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            refreshJob?.cancel()
-            iconJob?.cancel()
-        }
-    }
-
-    // Initial load
-    LaunchedEffect(processClient) {
-        if (processClient != null && processList.isEmpty()) {
-            refreshProcesses()
-        }
-    }
-
-    // Auto-refresh timer loop
-    LaunchedEffect(autoRefreshEnabled, processClient) {
-        if (autoRefreshEnabled && processClient != null) {
-            while (isActive && autoRefreshEnabled) {
-                delay(2000)
-                refreshProcesses(silent = true)
             }
         }
     }
 
     BackHandler(onBack = onBack)
 
-    val allCount = remember(processList.size) { processList.size }
-    val userCount = remember(processList.size) { processList.count { it.isUserApp } }
-    val systemCount = remember(processList.size) { processList.count { !it.isUserApp } }
-
-    val filteredAndSortedProcesses = remember(processList, searchQuery, selectedFilter, selectedSort) {
-        processList.asSequence().filter { item ->
-            val matchesFilter = when (selectedFilter) {
-                ProcessFilter.ALL -> true
-                ProcessFilter.USER_APPS -> item.isUserApp
-                ProcessFilter.SYSTEM -> !item.isUserApp
-            }
-            val matchesSearch = searchQuery.isBlank() ||
-                item.processName.contains(searchQuery, ignoreCase = true) ||
-                item.appLabel.contains(searchQuery, ignoreCase = true) ||
-                item.packageName.contains(searchQuery, ignoreCase = true) ||
-                item.pid.toString().contains(searchQuery)
-
-            matchesFilter && matchesSearch
-        }.sortedWith { a, b ->
-            when (selectedSort) {
-                ProcessSort.RAM_DESC -> b.rssKb.compareTo(a.rssKb)
-                ProcessSort.CPU_DESC -> b.cpuPercent.compareTo(a.cpuPercent)
-                ProcessSort.PID_ASC -> a.pid.compareTo(b.pid)
-                ProcessSort.NAME_ASC -> a.displayName.compareTo(b.displayName, ignoreCase = true)
-            }
-        }.toList()
+    val actions = remember(procVm, onBack) {
+        ProcessManagerActions(
+            onBack = onBack,
+            onToggleStatsExpanded = procVm::toggleStatsExpanded,
+            onRefresh = { procVm.refreshProcesses() },
+            onSearchQueryChange = procVm::onSearchQueryChange,
+            onClearSearchQuery = procVm::clearSearchQuery,
+            onSelectFilter = procVm::selectFilter,
+            onOpenSortDropdown = procVm::openSortDropdown,
+            onDismissSortDropdown = procVm::dismissSortDropdown,
+            onSelectSort = procVm::selectSort,
+            onRequestForceStop = procVm::requestForceStop,
+            onDismissForceStop = procVm::dismissForceStop,
+            onConfirmForceStop = procVm::confirmForceStop,
+            onRequestKill = procVm::requestKill,
+            onDismissKill = procVm::dismissKill,
+            onConfirmKill = procVm::confirmKill,
+        )
     }
 
+    ProcessManagerContent(state = state, actions = actions)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ProcessManagerContent(
+    state: ProcessManagerUiState,
+    actions: ProcessManagerActions,
+) {
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
                         Text(stringResource(R.string.proc_manager_title), fontWeight = FontWeight.Bold)
-                        if (memoryStats != null) {
+                        if (state.memoryStats != null) {
                             Text(
                                 text = stringResource(
                                     R.string.proc_manager_processes_count,
-                                    allCount,
-                                    userCount,
-                                    systemCount
+                                    state.allCount,
+                                    state.userCount,
+                                    state.systemCount
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -209,7 +142,7 @@ fun ProcessManagerScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = actions.onBack) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.btn_back)
@@ -217,17 +150,15 @@ fun ProcessManagerScreen(
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = { statsExpanded = !statsExpanded }
-                    ) {
+                    IconButton(onClick = actions.onToggleStatsExpanded) {
                         Icon(
-                            imageVector = if (statsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            imageVector = if (state.statsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                             contentDescription = stringResource(R.string.cd_expand_collapse)
                         )
                     }
                     IconButton(
-                        onClick = { refreshProcesses() },
-                        enabled = !isLoading && !isRefreshing
+                        onClick = actions.onRefresh,
+                        enabled = !state.isLoading && !state.isRefreshing
                     ) {
                         Icon(
                             Icons.Filled.Refresh,
@@ -246,15 +177,15 @@ fun ProcessManagerScreen(
                 .padding(horizontal = 16.dp)
         ) {
             // Loading progress bar during silent refresh
-            if (isRefreshing) {
+            if (state.isRefreshing) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
             } else {
                 Spacer(Modifier.height(2.dp))
             }
 
             // System Memory & CPU Usage Cards (Collapsible)
-            AnimatedVisibility(visible = statsExpanded && memoryStats != null) {
-                memoryStats?.let { mem ->
+            AnimatedVisibility(visible = state.statsExpanded && state.memoryStats != null) {
+                state.memoryStats?.let { mem ->
                     Column {
                         Spacer(Modifier.height(6.dp))
 
@@ -348,20 +279,20 @@ fun ProcessManagerScreen(
                 }
             }
 
-            if (!statsExpanded || memoryStats == null) {
+            if (!state.statsExpanded || state.memoryStats == null) {
                 Spacer(Modifier.height(6.dp))
             }
 
             // Search Bar
             OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
+                value = state.searchQuery,
+                onValueChange = actions.onSearchQueryChange,
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text(stringResource(R.string.proc_manager_search_placeholder)) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
+                    if (state.searchQuery.isNotEmpty()) {
+                        IconButton(onClick = actions.onClearSearchQuery) {
                             Icon(Icons.Filled.Clear, contentDescription = null)
                         }
                     }
@@ -384,74 +315,62 @@ fun ProcessManagerScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     FilterChip(
-                        selected = selectedFilter == ProcessFilter.ALL,
-                        onClick = { selectedFilter = ProcessFilter.ALL },
-                        label = { Text(stringResource(R.string.proc_filter_all, allCount), style = MaterialTheme.typography.labelSmall) }
+                        selected = state.selectedFilter == ProcessFilter.ALL,
+                        onClick = { actions.onSelectFilter(ProcessFilter.ALL) },
+                        label = { Text(stringResource(R.string.proc_filter_all, state.allCount), style = MaterialTheme.typography.labelSmall) }
                     )
                     FilterChip(
-                        selected = selectedFilter == ProcessFilter.USER_APPS,
-                        onClick = { selectedFilter = ProcessFilter.USER_APPS },
-                        label = { Text(stringResource(R.string.proc_filter_apps, userCount), style = MaterialTheme.typography.labelSmall) }
+                        selected = state.selectedFilter == ProcessFilter.USER_APPS,
+                        onClick = { actions.onSelectFilter(ProcessFilter.USER_APPS) },
+                        label = { Text(stringResource(R.string.proc_filter_apps, state.userCount), style = MaterialTheme.typography.labelSmall) }
                     )
                     FilterChip(
-                        selected = selectedFilter == ProcessFilter.SYSTEM,
-                        onClick = { selectedFilter = ProcessFilter.SYSTEM },
-                        label = { Text(stringResource(R.string.proc_filter_system, systemCount), style = MaterialTheme.typography.labelSmall) }
+                        selected = state.selectedFilter == ProcessFilter.SYSTEM,
+                        onClick = { actions.onSelectFilter(ProcessFilter.SYSTEM) },
+                        label = { Text(stringResource(R.string.proc_filter_system, state.systemCount), style = MaterialTheme.typography.labelSmall) }
                     )
                 }
 
                 Box {
-                    IconButton(onClick = { sortDropdownExpanded = true }) {
+                    IconButton(onClick = actions.onOpenSortDropdown) {
                         Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null)
                     }
                     DropdownMenu(
-                        expanded = sortDropdownExpanded,
-                        onDismissRequest = { sortDropdownExpanded = false }
+                        expanded = state.sortDropdownExpanded,
+                        onDismissRequest = actions.onDismissSortDropdown
                     ) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.proc_sort_ram)) },
-                            onClick = {
-                                selectedSort = ProcessSort.RAM_DESC
-                                sortDropdownExpanded = false
-                            },
+                            onClick = { actions.onSelectSort(ProcessSort.RAM_DESC) },
                             leadingIcon = {
-                                if (selectedSort == ProcessSort.RAM_DESC) {
+                                if (state.selectedSort == ProcessSort.RAM_DESC) {
                                     Icon(Icons.Filled.Check, contentDescription = null)
                                 }
                             }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.proc_sort_cpu)) },
-                            onClick = {
-                                selectedSort = ProcessSort.CPU_DESC
-                                sortDropdownExpanded = false
-                            },
+                            onClick = { actions.onSelectSort(ProcessSort.CPU_DESC) },
                             leadingIcon = {
-                                if (selectedSort == ProcessSort.CPU_DESC) {
+                                if (state.selectedSort == ProcessSort.CPU_DESC) {
                                     Icon(Icons.Filled.Check, contentDescription = null)
                                 }
                             }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.proc_sort_pid)) },
-                            onClick = {
-                                selectedSort = ProcessSort.PID_ASC
-                                sortDropdownExpanded = false
-                            },
+                            onClick = { actions.onSelectSort(ProcessSort.PID_ASC) },
                             leadingIcon = {
-                                if (selectedSort == ProcessSort.PID_ASC) {
+                                if (state.selectedSort == ProcessSort.PID_ASC) {
                                     Icon(Icons.Filled.Check, contentDescription = null)
                                 }
                             }
                         )
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.proc_sort_name)) },
-                            onClick = {
-                                selectedSort = ProcessSort.NAME_ASC
-                                sortDropdownExpanded = false
-                            },
+                            onClick = { actions.onSelectSort(ProcessSort.NAME_ASC) },
                             leadingIcon = {
-                                if (selectedSort == ProcessSort.NAME_ASC) {
+                                if (state.selectedSort == ProcessSort.NAME_ASC) {
                                     Icon(Icons.Filled.Check, contentDescription = null)
                                 }
                             }
@@ -463,7 +382,7 @@ fun ProcessManagerScreen(
             Spacer(Modifier.height(6.dp))
 
             // Main List View
-            if (isLoading) {
+            if (state.isLoading) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -480,7 +399,7 @@ fun ProcessManagerScreen(
                         )
                     }
                 }
-            } else if (errorMessage != null) {
+            } else if (state.errorMessage != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -496,17 +415,17 @@ fun ProcessManagerScreen(
                         )
                         Spacer(Modifier.height(12.dp))
                         Text(
-                            text = errorMessage ?: "",
+                            text = state.errorMessage,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error
                         )
                         Spacer(Modifier.height(16.dp))
-                        Button(onClick = { refreshProcesses() }) {
+                        Button(onClick = actions.onRefresh) {
                             Text(stringResource(R.string.btn_retry))
                         }
                     }
                 }
-            } else if (filteredAndSortedProcesses.isEmpty()) {
+            } else if (state.processes.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -526,14 +445,14 @@ fun ProcessManagerScreen(
                     contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
                     items(
-                        items = filteredAndSortedProcesses,
+                        items = state.processes,
                         key = { it.pid }
                     ) { item ->
                         ProcessItemCard(
                             item = item,
-                            icon = if (item.packageName.isNotBlank()) iconCache[item.packageName] else null,
-                            onForceStop = { targetAppForForceStop = item },
-                            onKill = { targetProcessForKill = item }
+                            icon = if (item.packageName.isNotBlank()) state.iconCache[item.packageName] else null,
+                            onForceStop = { actions.onRequestForceStop(item) },
+                            onKill = { actions.onRequestKill(item) }
                         )
                     }
                 }
@@ -542,9 +461,9 @@ fun ProcessManagerScreen(
     }
 
     // Force Stop Dialog
-    targetAppForForceStop?.let { app ->
+    state.targetAppForForceStop?.let { app ->
         AlertDialog(
-            onDismissRequest = { targetAppForForceStop = null },
+            onDismissRequest = actions.onDismissForceStop,
             icon = { Icon(Icons.Filled.Stop, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = {
                 Text(stringResource(R.string.proc_dialog_force_stop_title, app.displayName))
@@ -554,37 +473,14 @@ fun ProcessManagerScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        val pClient = processClient
-                        val pkg = app.packageName
-                        targetAppForForceStop = null
-                        if (pClient != null && pkg.isNotBlank()) {
-                            coroutineScope.launch {
-                                val result = pClient.forceStop(pkg)
-                                if (result.isSuccess) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.proc_toast_force_stop_success, app.displayName),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    refreshProcesses(silent = true)
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.proc_toast_force_stop_failed, app.displayName, result.exceptionOrNull()?.message ?: ""),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-                        }
-                    },
+                    onClick = actions.onConfirmForceStop,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
                     Text(stringResource(R.string.proc_btn_force_stop))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { targetAppForForceStop = null }) {
+                TextButton(onClick = actions.onDismissForceStop) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             }
@@ -592,9 +488,9 @@ fun ProcessManagerScreen(
     }
 
     // Kill PID Dialog
-    targetProcessForKill?.let { proc ->
+    state.targetProcessForKill?.let { proc ->
         AlertDialog(
-            onDismissRequest = { targetProcessForKill = null },
+            onDismissRequest = actions.onDismissKill,
             icon = { Icon(Icons.Filled.Dangerous, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = {
                 Text(stringResource(R.string.proc_dialog_kill_pid_title, proc.displayName, proc.pid))
@@ -604,37 +500,14 @@ fun ProcessManagerScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        val pClient = processClient
-                        val pid = proc.pid
-                        targetProcessForKill = null
-                        if (pClient != null) {
-                            coroutineScope.launch {
-                                val result = pClient.killPid(pid, 9)
-                                if (result.isSuccess) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.proc_toast_kill_success, pid),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    refreshProcesses(silent = true)
-                                } else {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.proc_toast_kill_failed, pid, result.exceptionOrNull()?.message ?: ""),
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-                        }
-                    },
+                    onClick = actions.onConfirmKill,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
                     Text(stringResource(R.string.proc_btn_kill))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { targetProcessForKill = null }) {
+                TextButton(onClick = actions.onDismissKill) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             }

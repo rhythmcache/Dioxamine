@@ -73,7 +73,8 @@ data class AppPackageItem(
     }
 }
 
-class RawStdoutStream(private val stream: AdbStream) {
+class RawStdoutStream(private val recvChunk: suspend () -> ByteArray?) {
+    constructor(stream: AdbStream) : this({ stream.recv() })
     private val buffer = Buffer()
     private var isEof = false
 
@@ -190,7 +191,7 @@ class RawStdoutStream(private val stream: AdbStream) {
 
     private suspend fun ensureBytes(requiredBytes: Long): Boolean {
         while (buffer.size < requiredBytes && !isEof) {
-            val chunk = stream.recv()
+            val chunk = recvChunk()
             if (chunk == null) {
                 isEof = true
                 break

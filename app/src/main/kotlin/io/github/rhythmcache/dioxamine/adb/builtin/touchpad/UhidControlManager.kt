@@ -191,11 +191,16 @@ class UhidControlManager(
                 AppLogger.i(TAG, "Starting server: $serverCmd")
 
                 launch {
+                    var stream: AdbStream? = null
                     try {
-                        val stream = client.open("shell:$serverCmd")
+                        stream = client.open("shell:$serverCmd")
+                        if (!isActive || !isRunning) {
+                            runCatching { stream.close() }
+                            return@launch
+                        }
                         serverStream = stream
                         val buf = ByteArray(4096)
-                        while (isActive) {
+                        while (isActive && isRunning) {
                             val n = stream.read(buf)
                             if (n == -1) break
                         }
@@ -203,6 +208,8 @@ class UhidControlManager(
                         if (isRunning) {
                             AppLogger.e(TAG, "Server shell stopped: ${e.message}")
                         }
+                    } finally {
+                        runCatching { stream?.close() }
                     }
                 }
 
@@ -221,18 +228,40 @@ class UhidControlManager(
                     }
                 }
 
-                val activeControlStream = stream ?: throw Exception("Could not connect to virtual input control socket.")
-                controlStream = activeControlStream
+                val activeControlStream = stream
+                if (activeControlStream == null) {
+                    if (!isActive || !isRunning) return@launch
+                    throw Exception("Could not connect to virtual input control socket.")
+                }
+                if (!isActive || !isRunning) {
+                    runCatching { activeControlStream.close() }
+                    return@launch
+                }
 
                 // Read dummy handshake byte
                 val dummyBuf = ByteArray(1)
                 val readDummy = activeControlStream.read(dummyBuf)
-                if (readDummy == -1) throw Exception("Failed to handshake with virtual input service.")
+                if (readDummy == -1) {
+                    runCatching { activeControlStream.close() }
+                    throw Exception("Failed to handshake with virtual input service.")
+                }
 
                 // Step 5: Synchronously register UHID Mouse and Keyboard BEFORE starting writer loop
-                AppLogger.i(TAG, "Registering UHID Mouse and Keyboard devices...")
-                activeControlStream.write(buildCreateDevicePacket(ID_MOUSE, 0x18d1, 0x0001, "Dioxamine Mouse", MOUSE_REPORT_DESC))
-                activeControlStream.write(buildCreateDevicePacket(ID_KEYBOARD, 0x18d1, 0x0002, "Dioxamine Keyboard", KEYBOARD_REPORT_DESC))
+                val registered = streamWriteMutex.withLock {
+                    if (!isActive || !isRunning || activeControlStream.isClosed) {
+                        false
+                    } else {
+                        controlStream = activeControlStream
+                        AppLogger.i(TAG, "Registering UHID Mouse and Keyboard devices...")
+                        activeControlStream.write(buildCreateDevicePacket(ID_MOUSE, 0x18d1, 0x0001, "Dioxamine Mouse", MOUSE_REPORT_DESC))
+                        activeControlStream.write(buildCreateDevicePacket(ID_KEYBOARD, 0x18d1, 0x0002, "Dioxamine Keyboard", KEYBOARD_REPORT_DESC))
+                        true
+                    }
+                }
+                if (!registered) {
+                    runCatching { activeControlStream.close() }
+                    return@launch
+                }
 
                 // Launch sequential FIFO keyboard processor (preserves strict ordering of HID keys & injected text)
                 keyStrokeJob = launch {
@@ -547,8 +576,8 @@ class UhidControlManager(
         runCatching {
             runBlocking(Dispatchers.IO) {
                 withTimeoutOrNull(300) {
-                    controlStream?.let { stream ->
-                        streamWriteMutex.withLock {
+                    streamWriteMutex.withLock {
+                        controlStream?.let { stream ->
                             if (!stream.isClosed) {
                                 // Release mouse buttons if held
                                 if (currentMouseButtons.getAndSet(0) != 0) {

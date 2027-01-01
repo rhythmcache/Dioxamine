@@ -3,9 +3,11 @@ package io.github.rhythmcache.dioxamine.adb.builtin.packagemanager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,32 +38,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.adb.readExactly
 import io.github.rhythmcache.dioxamine.core.AppLogger
-import io.github.rhythmcache.dioxamine.core.Constants
-import io.github.rhythmcache.dioxamine.core.FileUtils
 import io.github.rhythmcache.dioxamine.core.LONG_SHELL_TIMEOUT_MS
 import io.github.rhythmcache.dioxamine.core.executeShell
-import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.BufferedOutputStream
-import java.io.File
-import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
-import java.util.zip.ZipOutputStream
 
 enum class AppFilter {
     ALL, USER, SYSTEM, DISABLED
@@ -74,14 +68,24 @@ fun PackageManagerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val activityOwner: ViewModelStoreOwner = remember(context) {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is ComponentActivity) break
+            current = current.baseContext
+        }
+        current as? ViewModelStoreOwner
+    } ?: checkNotNull(LocalViewModelStoreOwner.current)
     val coroutineScope = rememberCoroutineScope()
+    val opsVm: PackageManagerOperationsViewModel = viewModel(viewModelStoreOwner = activityOwner)
+    val activeOperation by opsVm.activeOperation.collectAsStateWithLifecycle()
+    val operationEvent by opsVm.latestEvent.collectAsStateWithLifecycle()
+    val activeDeviceId = vm.activeDeviceId
     val client = vm.activeClient()
-    val activeConn = vm.devices[vm.activeDeviceId]
+    val activeConn = vm.devices[activeDeviceId]
 
     val appList = remember { mutableStateListOf<AppPackageItem>() }
     var isLoading by remember { mutableStateOf(false) }
-    // Bumped after a successful install so the list picks up the new app.
-    var installCount by remember { mutableStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
     var selectedFilter by remember { mutableStateOf(AppFilter.ALL) }
@@ -112,123 +116,7 @@ fun PackageManagerScreen(
             isOperating = true
             operationProgressMsg = context.getString(R.string.pkg_manager_pulling)
             try {
-                if (!app.hasSplits) {
-                    context.contentResolver.openOutputStream(uri)?.use { out ->
-                        client.sync.pull(remotePath = app.sourceDir, output = out)
-                    }
-                } else {
-                    val tempDir = File(context.cacheDir, "pull_${app.packageName}_${System.currentTimeMillis()}")
-                    tempDir.mkdirs()
-                    try {
-                        val baseMasterFile = File(tempDir, "base-master.apk")
-                        FileOutputStream(baseMasterFile).use { out ->
-                            client.sync.pull(remotePath = app.sourceDir, output = out)
-                        }
-
-                        val pulledSplits = mutableListOf<Pair<String, File>>()
-                        app.splitDirs.forEachIndexed { idx, splitRemotePath ->
-                            val filename = splitRemotePath.substringAfterLast('/')
-                            val splitLocalName = if (filename.startsWith("split_")) {
-                                "base-${filename.removePrefix("split_")}"
-                            } else if (!filename.endsWith(".apk")) {
-                                "base-split_$idx.apk"
-                            } else {
-                                filename
-                            }
-                            val splitLocalFile = File(tempDir, splitLocalName)
-                            FileOutputStream(splitLocalFile).use { out ->
-                                client.sync.pull(remotePath = splitRemotePath, output = out)
-                            }
-                            pulledSplits.add(Pair(splitLocalName, splitLocalFile))
-                        }
-
-                        val apkDescArray = JSONArray()
-
-                        val baseDesc = JSONObject()
-                        baseDesc.put("path", "splits/base-master.apk")
-                        baseDesc.put("targeting", JSONObject())
-                        apkDescArray.put(baseDesc)
-
-                        pulledSplits.forEach { (name, _) ->
-                            val desc = JSONObject()
-                            desc.put("path", "splits/$name")
-                            val targeting = JSONObject()
-                            val lower = name.lowercase()
-                            when {
-                                lower.contains("arm64") || lower.contains("v8a") -> {
-                                    val abiObj = JSONObject().put("value", JSONArray().put(JSONObject().put("alias", "ARM64_V8A")))
-                                    targeting.put("abi", abiObj)
-                                }
-                                lower.contains("armeabi") || lower.contains("v7a") -> {
-                                    val abiObj = JSONObject().put("value", JSONArray().put(JSONObject().put("alias", "ARMEABI_V7A")))
-                                    targeting.put("abi", abiObj)
-                                }
-                                lower.contains("x86_64") -> {
-                                    val abiObj = JSONObject().put("value", JSONArray().put(JSONObject().put("alias", "X86_64")))
-                                    targeting.put("abi", abiObj)
-                                }
-                                lower.contains("x86") -> {
-                                    val abiObj = JSONObject().put("value", JSONArray().put(JSONObject().put("alias", "X86")))
-                                    targeting.put("abi", abiObj)
-                                }
-                                lower.contains("xxhdpi") -> {
-                                    val densityObj = JSONObject().put("value", JSONArray().put(JSONObject().put("density_alias", "XXHDPI")))
-                                    targeting.put("screen_density", densityObj)
-                                }
-                                lower.contains("xhdpi") -> {
-                                    val densityObj = JSONObject().put("value", JSONArray().put(JSONObject().put("density_alias", "XHDPI")))
-                                    targeting.put("screen_density", densityObj)
-                                }
-                                lower.contains("hdpi") -> {
-                                    val densityObj = JSONObject().put("value", JSONArray().put(JSONObject().put("density_alias", "HDPI")))
-                                    targeting.put("screen_density", densityObj)
-                                }
-                            }
-                            desc.put("targeting", targeting)
-                            apkDescArray.put(desc)
-                        }
-
-                        val apkSetObj = JSONObject()
-                        val moduleMeta = JSONObject().apply {
-                            put("name", "base")
-                            put("is_instant", false)
-                        }
-                        apkSetObj.put("module_metadata", moduleMeta)
-                        apkSetObj.put("apk_description", apkDescArray)
-
-                        val variantObj = JSONObject()
-                        variantObj.put("apk_set", JSONArray().put(apkSetObj))
-
-                        val tocJson = JSONObject()
-                        tocJson.put("package_name", app.packageName)
-                        tocJson.put("version_code", app.versionCode)
-                        tocJson.put("version_name", app.versionName)
-                        tocJson.put("variant", JSONArray().put(variantObj))
-
-                        context.contentResolver.openOutputStream(uri)?.use { rawOut ->
-                            ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
-                                val tocEntry = ZipEntry("toc.json")
-                                zos.putNextEntry(tocEntry)
-                                zos.write(tocJson.toString(2).toByteArray(Charsets.UTF_8))
-                                zos.closeEntry()
-
-                                val baseEntry = ZipEntry("splits/base-master.apk")
-                                zos.putNextEntry(baseEntry)
-                                baseMasterFile.inputStream().use { it.copyTo(zos) }
-                                zos.closeEntry()
-
-                                pulledSplits.forEach { (name, file) ->
-                                    val splitEntry = ZipEntry("splits/$name")
-                                    zos.putNextEntry(splitEntry)
-                                    file.inputStream().use { it.copyTo(zos) }
-                                    zos.closeEntry()
-                                }
-                            }
-                        }
-                    } finally {
-                        tempDir.deleteRecursively()
-                    }
-                }
+                PackageManagerHelpers.pullPackage(context, client, app, uri)
 
                 withContext(Dispatchers.Main) {
                     Toast.makeText(context, context.getString(R.string.pkg_manager_pull_success, app.label), Toast.LENGTH_SHORT).show()
@@ -251,117 +139,11 @@ fun PackageManagerScreen(
     val installPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        if (uris.isEmpty() || client == null || activeConn == null) return@rememberLauncherForActivityResult
-
-        coroutineScope.launch(Dispatchers.IO) {
-            isOperating = true
-            operationProgressMsg = context.getString(R.string.pkg_manager_installing)
-            val tempDir = File(context.cacheDir, "install_${System.currentTimeMillis()}")
-            tempDir.mkdirs()
-
-            try {
-                val copiedFiles = mutableListOf<File>()
-                for (uri in uris) {
-                    val displayName = FileUtils.resolveDisplayName(context, uri, fallbackToLastPathSegment = true)
-                        ?.substringAfterLast('/')?.takeIf { it.isNotBlank() && it != "." && it != ".." }
-                        ?: "temp_${copiedFiles.size}.apk"
-                    val targetFile = File(tempDir, displayName)
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        FileOutputStream(targetFile).use { output ->
-                            input.copyTo(output)
-                        }
-                    }
-                    if (displayName.endsWith(".apks", ignoreCase = true) || displayName.endsWith(".xapk", ignoreCase = true) || displayName.endsWith(".zip", ignoreCase = true)) {
-                        ZipInputStream(targetFile.inputStream()).use { zis ->
-                            var entry: ZipEntry? = zis.nextEntry
-                            while (entry != null) {
-                                if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
-                                    val extractedName = entry.name.substringAfterLast('/')
-                                    val extractedFile = File(tempDir, extractedName)
-                                    FileOutputStream(extractedFile).use { out -> zis.copyTo(out) }
-                                    copiedFiles.add(extractedFile)
-                                }
-                                entry = zis.nextEntry
-                            }
-                        }
-                        targetFile.delete()
-                    } else {
-                        copiedFiles.add(targetFile)
-                    }
-                }
-
-                if (copiedFiles.isEmpty()) {
-                    throw Exception("No valid APK files found in selection")
-                }
-
-                if (copiedFiles.size == 1 && copiedFiles.first().name.endsWith(".apk", ignoreCase = true)) {
-                    val apkFile = copiedFiles.first()
-                    val remotePath = "${Constants.DEVICE_TMP_DIR}/temp_install.apk"
-                    apkFile.inputStream().use { input ->
-                        client.sync.push(input, remotePath)
-                    }
-                    val output = client.executeShell("pm install -r $remotePath", activeConn.supportsShellV2, LONG_SHELL_TIMEOUT_MS)
-                    client.executeShell("rm -f $remotePath", activeConn.supportsShellV2)
-
-                    if (output.contains("Success", ignoreCase = true)) {
-                        withContext(Dispatchers.Main) {
-                            installCount++
-                            Toast.makeText(context, context.getString(R.string.pkg_manager_install_success), Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        throw Exception(output.trim())
-                    }
-                } else {
-                    val remoteDir = "${Constants.DEVICE_TMP_DIR}/split_install_${System.currentTimeMillis()}"
-                    client.executeShell("mkdir -p $remoteDir", activeConn.supportsShellV2)
-
-                    try {
-                        copiedFiles.forEach { file ->
-                            file.inputStream().use { input ->
-                                client.sync.push(input, "$remoteDir/${file.name}")
-                            }
-                        }
-
-                        val createOutput = client.executeShell("pm install-create -r", activeConn.supportsShellV2)
-                        val sessionIdMatch = Regex("(?:session|created|\\s|^)\\[?(\\d+)\\]?").find(createOutput)
-                        val sessionId = sessionIdMatch?.groupValues?.get(1)
-                            ?: throw Exception("Failed to parse session ID from: $createOutput")
-
-                        copiedFiles.forEachIndexed { index, file ->
-                            val writeCmd = "pm install-write $sessionId split_$index.apk ${shellQuote("$remoteDir/${file.name}")}"
-                            val writeOut = client.executeShell(writeCmd, activeConn.supportsShellV2, LONG_SHELL_TIMEOUT_MS)
-                            if (!writeOut.contains("Success", ignoreCase = true)) {
-                                client.executeShell("pm install-abandon $sessionId", activeConn.supportsShellV2)
-                                throw Exception(writeOut.ifBlank { "Failed to write ${file.name}" })
-                            }
-                        }
-
-                        val commitOutput = client.executeShell("pm install-commit $sessionId", activeConn.supportsShellV2, LONG_SHELL_TIMEOUT_MS)
-                        if (commitOutput.contains("Success", ignoreCase = true)) {
-                            withContext(Dispatchers.Main) {
-                                installCount++
-                                Toast.makeText(context, context.getString(R.string.pkg_manager_install_success), Toast.LENGTH_SHORT).show()
-                            }
-                        } else {
-                            throw Exception(commitOutput.trim())
-                        }
-                    } finally {
-                        client.executeShell("rm -rf $remoteDir", activeConn.supportsShellV2)
-                    }
-                }
-            } catch (e: Exception) {
-                AppLogger.e("PkgManager", "Install failed", e)
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, context.getString(R.string.pkg_manager_install_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
-                }
-            } finally {
-                tempDir.deleteRecursively()
-                withContext(Dispatchers.Main) {
-                    isOperating = false
-                    operationProgressMsg = null
-                }
-            }
+        if (uris.isEmpty()) {
+            opsVm.startPendingInstall(context.applicationContext, emptyList())
+            return@rememberLauncherForActivityResult
         }
+        opsVm.startPendingInstall(context.applicationContext, uris)
     }
 
     var loadJob by remember { mutableStateOf<Job?>(null) }
@@ -375,42 +157,13 @@ fun PackageManagerScreen(
         loadJob = coroutineScope.launch(Dispatchers.IO) {
             val currentJob = coroutineContext[Job]
             try {
-                try {
-                    val killStream = activeClient.open("shell:pkill -f DioxAgent || killall DioxAgent || pkill -f PkgDump")
-                    val buf = ByteArray(256)
-                    while (killStream.read(buf) > 0) { /* drain */ }
-                    killStream.close()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                }
-
-                context.assets.open("diox-agent.jar").use { input ->
-                    activeClient.sync.push(input, "${Constants.DEVICE_TMP_DIR}/diox-agent.jar")
-                }
-
-                val cmd = "CLASSPATH=${Constants.DEVICE_TMP_DIR}/diox-agent.jar app_process / DioxAgent --icons"
-                val stream = activeClient.open("exec:$cmd")
-                val stdoutStream = RawStdoutStream(stream)
-
-                if (!stdoutStream.findMagic()) {
-                    throw Exception("Could not locate PKGD magic header in stream")
-                }
-
-                val version = stdoutStream.readByte().toInt()
-
-                var recordCount = 0
-                while (isActive) {
-                    val item = stdoutStream.readNextAppPackageItem() ?: break
-                    recordCount++
+                PackageManagerHelpers.streamPackages(context, activeClient) { item ->
                     withContext(Dispatchers.Main) {
                         if (loadJob === currentJob) {
                             appList.add(item)
                         }
                     }
                 }
-                AppLogger.i("PKGDUMP_DIAGNOSTIC", ">>> [PKGDUMP_DIAGNOSTIC] STREAM_FINISHED total_records=$recordCount")
-                stream.close()
                 withContext(Dispatchers.Main) {
                     if (loadJob === currentJob) {
                         isLoading = false
@@ -443,8 +196,45 @@ fun PackageManagerScreen(
         }
     }
 
-    LaunchedEffect(installCount) {
-        if (installCount > 0) loadPackages()
+    LaunchedEffect(operationEvent, activeDeviceId) {
+        val event = operationEvent ?: return@LaunchedEffect
+        when (event) {
+            is PackageOperationEvent.InstallSucceeded -> {
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.pkg_manager_install_success)} (${event.deviceLabel})",
+                    Toast.LENGTH_SHORT
+                ).show()
+                if (PackageManagerOperationsViewModel.shouldRefreshForDevice(event, activeDeviceId)) {
+                    loadPackages()
+                }
+            }
+            is PackageOperationEvent.InstallFailed -> {
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.pkg_manager_install_failed, event.error)} (${event.deviceLabel})",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            is PackageOperationEvent.UninstallSucceeded -> {
+                if (PackageManagerOperationsViewModel.shouldRefreshForDevice(event, activeDeviceId)) {
+                    appList.removeAll { it.packageName == event.packageName }
+                }
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.pkg_manager_uninstall_success, event.appLabel)} (${event.deviceLabel})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            is PackageOperationEvent.UninstallFailed -> {
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.pkg_manager_uninstall_failed, event.error)} (${event.deviceLabel})",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        opsVm.consumeEvent(event.id)
     }
 
     val filteredApps by remember { derivedStateOf {
@@ -577,17 +367,41 @@ fun PackageManagerScreen(
                             }
                         }
 
-                        IconButton(onClick = { installPickerLauncher.launch(arrayOf("*/*")) }) {
+                        IconButton(
+                            enabled = activeOperation == null && client != null && activeConn != null,
+                            onClick = {
+                                val currentClient = client ?: return@IconButton
+                                val currentConn = activeConn ?: return@IconButton
+                                val currentId = activeDeviceId ?: return@IconButton
+                                opsVm.setPendingInstallTarget(
+                                    AdbPackageTargetHandle(
+                                        deviceId = currentId,
+                                        deviceLabel = currentConn.label,
+                                        client = currentClient,
+                                        supportsShellV2 = currentConn.supportsShellV2
+                                    )
+                                )
+                                installPickerLauncher.launch(arrayOf("*/*"))
+                            }
+                        ) {
                             Icon(Icons.Default.Add, contentDescription = stringResource(R.string.pkg_manager_install_apks))
                         }
                     }
                 )
 
-                if (isLoading || isOperating) {
+                val activeOp = activeOperation
+                val progressText = operationProgressMsg ?: activeOp?.let { op ->
+                    val base = when (op.kind) {
+                        PackageOperationKind.INSTALL -> stringResource(R.string.pkg_manager_installing)
+                        PackageOperationKind.UNINSTALL -> stringResource(R.string.pkg_manager_action_uninstall)
+                    }
+                    "$base (${op.deviceLabel})"
+                }
+                if (isLoading || isOperating || activeOp != null) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    if (isOperating && operationProgressMsg != null) {
+                    if (progressText != null) {
                         Text(
-                            text = operationProgressMsg!!,
+                            text = progressText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -683,24 +497,23 @@ fun PackageManagerScreen(
             title = { Text(stringResource(R.string.pkg_manager_uninstall_confirm_title)) },
             text = { Text(stringResource(R.string.pkg_manager_uninstall_confirm_msg, app.label, app.packageName)) },
             confirmButton = {
-                TextButton(onClick = {
-                    val appToUninstall = app
-                    selectedAppForUninstall = null
-                    if (client != null && activeConn != null) {
-                        coroutineScope.launch(Dispatchers.IO) {
-                            val out = client.executeShell("pm uninstall ${appToUninstall.packageName}", activeConn.supportsShellV2, LONG_SHELL_TIMEOUT_MS)
-                            val success = out.contains("Success", ignoreCase = true)
-                            withContext(Dispatchers.Main) {
-                                if (success) {
-                                    appList.removeAll { it.packageName == appToUninstall.packageName }
-                                    Toast.makeText(context, context.getString(R.string.pkg_manager_uninstall_success, appToUninstall.label), Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(context, context.getString(R.string.pkg_manager_uninstall_failed, out.trim()), Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        }
+                TextButton(
+                    enabled = activeOperation == null,
+                    onClick = {
+                        val appToUninstall = app
+                        selectedAppForUninstall = null
+                        val currentClient = client ?: return@TextButton
+                        val currentConn = activeConn ?: return@TextButton
+                        val currentId = activeDeviceId ?: return@TextButton
+                        val target = AdbPackageTargetHandle(
+                            deviceId = currentId,
+                            deviceLabel = currentConn.label,
+                            client = currentClient,
+                            supportsShellV2 = currentConn.supportsShellV2
+                        )
+                        opsVm.startUninstall(target, appToUninstall.packageName, appToUninstall.label)
                     }
-                }) {
+                ) {
                     Text(stringResource(R.string.pkg_manager_action_uninstall), color = MaterialTheme.colorScheme.error)
                 }
             },
