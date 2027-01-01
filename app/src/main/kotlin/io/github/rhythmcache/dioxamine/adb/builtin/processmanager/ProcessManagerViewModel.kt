@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ProcessManagerViewModel(
     private val appContext: Context,
@@ -76,6 +77,8 @@ class ProcessManagerViewModel(
                 isLoading = false,
                 isRefreshing = false,
                 errorMessage = null,
+                targetAppForForceStop = null,
+                targetProcessForKill = null,
             )
         }
         if (processClient != null) {
@@ -252,9 +255,11 @@ class ProcessManagerViewModel(
                         }
                         if (!isActive) break
                         if (bitmap != null || iconBytes == null || iconBytes.isEmpty()) {
-                            iconMap[app.packageName] = bitmap
-                            val snapshot = HashMap(iconMap)
-                            _uiState.update { it.copy(iconCache = snapshot) }
+                            withContext(Dispatchers.Main) {
+                                iconMap[app.packageName] = bitmap
+                                val snapshot = HashMap(iconMap)
+                                _uiState.update { it.copy(iconCache = snapshot) }
+                            }
                         }
                     }
                 }
@@ -280,7 +285,9 @@ class ProcessManagerViewModel(
         autoRefreshJob = viewModelScope.launch {
             while (isActive && processClient != null) {
                 delay(AUTO_REFRESH_INTERVAL_MS)
-                refreshProcesses(silent = true)
+                if (refreshJob?.isActive != true) {
+                    refreshProcesses(silent = true)
+                }
             }
         }
     }
