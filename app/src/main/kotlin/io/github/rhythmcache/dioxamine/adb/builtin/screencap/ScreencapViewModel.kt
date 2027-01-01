@@ -135,9 +135,11 @@ class ScreencapViewModel(
         val bytes = rawPngBytes ?: return
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                contentResolver.openOutputStream(uri)?.use { output ->
-                    output.write(bytes)
-                    output.flush()
+                val output = contentResolver.openOutputStream(uri)
+                    ?: error("Could not open output stream")
+                output.use {
+                    it.write(bytes)
+                    it.flush()
                 }
             }.onSuccess {
                 _events.tryEmit(ScreencapUiEvent.ShowToast(R.string.adb_screenshot_saved))
