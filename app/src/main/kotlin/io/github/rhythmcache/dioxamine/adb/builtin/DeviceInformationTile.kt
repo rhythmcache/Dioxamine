@@ -14,10 +14,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import io.github.rhythmcache.dioxamine.core.ScreenViewModelScope
+import kotlinx.coroutines.Dispatchers
 
 @Composable
 fun DeviceInformationTile(
@@ -39,48 +43,57 @@ fun DeviceInformationDetailScreen(
     vm: AdbViewModel,
     onBack: () -> Unit
 ) {
-    val modelLabel = stringResource(R.string.action_device_model)
-    val versionLabel = stringResource(R.string.action_android_version)
-    val batteryLabel = stringResource(R.string.action_battery_info)
-    val serialLabel = stringResource(R.string.action_serial_number)
-    val cpuLabel = stringResource(R.string.action_cpu_info)
-    val uptimeLabel = stringResource(R.string.action_uptime)
-    val resLabel = stringResource(R.string.action_screen_resolution)
-    val pkgsLabel = stringResource(R.string.action_installed_packages)
+    val client = vm.activeClient()
+    val activeConn = vm.devices[vm.activeDeviceId]
+    val supportsShellV2 = activeConn?.supportsShellV2 ?: true
 
-    val actions = remember(modelLabel, versionLabel, batteryLabel, serialLabel, cpuLabel, uptimeLabel, resLabel, pkgsLabel) {
-        listOf(
-            modelLabel to "getprop ro.product.model",
-            versionLabel to "getprop ro.build.version.release",
-            batteryLabel to "dumpsys battery",
-            serialLabel to "getprop ro.serialno",
-            cpuLabel to "cat /proc/cpuinfo",
-            uptimeLabel to "cat /proc/uptime",
-            resLabel to "wm size",
-            pkgsLabel to "pm list packages | wc -l"
+    ScreenViewModelScope {
+        DeviceInformationRoute(
+            client = client,
+            supportsShellV2 = supportsShellV2,
+            onBack = onBack,
+        )
+    }
+}
+
+@Composable
+private fun DeviceInformationRoute(
+    client: AdbClient?,
+    supportsShellV2: Boolean,
+    onBack: () -> Unit,
+) {
+    val infoVm: DeviceInformationViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return DeviceInformationViewModel(
+                    initialClient = client,
+                    initialSupportsShellV2 = supportsShellV2,
+                ) as T
+            }
+        }
+    )
+    val state by infoVm.uiState.collectAsState(context = Dispatchers.Main.immediate)
+
+    LaunchedEffect(client, supportsShellV2) {
+        infoVm.updateConnection(client, supportsShellV2)
+    }
+
+    val actions = remember(infoVm, onBack) {
+        DeviceInformationActions(
+            onBack = onBack,
+            onRefresh = infoVm::refresh,
         )
     }
 
-    val isConnected = vm.activeClient() != null
-    val scope = rememberCoroutineScope()
+    DeviceInformationDetailContent(state = state, actions = actions)
+}
 
-    val triggerFetchSequential = remember(isConnected) {
-        {
-            if (isConnected) {
-                scope.launch {
-                    for ((label, command) in actions) {
-                        vm.runShellSuspend(label, command)
-                        delay(120)
-                    }
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(isConnected) {
-        triggerFetchSequential()
-    }
-
+@Composable
+internal fun DeviceInformationDetailContent(
+    state: DeviceInformationUiState,
+    actions: DeviceInformationActions,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -93,7 +106,7 @@ fun DeviceInformationDetailScreen(
                 .padding(bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = actions.onBack) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.cd_nav_back),
@@ -115,8 +128,8 @@ fun DeviceInformationDetailScreen(
                 modifier = Modifier.weight(1f)
             )
             IconButton(
-                onClick = { triggerFetchSequential() },
-                enabled = isConnected
+                onClick = actions.onRefresh,
+                enabled = state.isConnected
             ) {
                 Icon(
                     imageVector = Icons.Filled.Refresh,
@@ -125,7 +138,7 @@ fun DeviceInformationDetailScreen(
             }
         }
 
-        if (!isConnected) {
+        if (!state.isConnected) {
             Text(
                 stringResource(R.string.connect_device_warning),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -136,10 +149,7 @@ fun DeviceInformationDetailScreen(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(actions) { (label, command) ->
-                    val output = vm.nativeOutputs[label]
-                    val isRunning = vm.runningCommands[label] == true
-
+                items(state.items, key = { it.id }) { item ->
                     Card(
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -150,11 +160,11 @@ fun DeviceInformationDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = label,
+                                    text = stringResource(item.labelRes),
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Medium
                                 )
-                                if (isRunning && output == null) {
+                                if (item.isRunning && item.output == null) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp
@@ -165,7 +175,7 @@ fun DeviceInformationDetailScreen(
                             Spacer(modifier = Modifier.height(8.dp))
 
                             when {
-                                isRunning && output == null -> {
+                                item.isRunning && item.output == null -> {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         CircularProgressIndicator(
                                             modifier = Modifier.size(14.dp),
@@ -179,9 +189,9 @@ fun DeviceInformationDetailScreen(
                                         )
                                     }
                                 }
-                                output != null -> {
+                                item.output != null -> {
                                     Text(
-                                        text = output,
+                                        text = item.output,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
