@@ -22,11 +22,76 @@ import io.github.rhythmcache.dioxamine.fastboot.FastbootFileUtils.stripExtension
 
 private data class PickedFile(val uri: Uri, val displayName: String, val size: Long)
 
+@Immutable
+data class FastbootOperationFeedbackUi(
+    val isBusy: Boolean = false,
+    val currentOperation: String? = null,
+    val progressFraction: Float? = null,
+    val progressDetail: String? = null,
+    val lastOperationStatus: OperationStatus = OperationStatus.Idle,
+)
+
+@Immutable
+data class FlashImageUiState(
+    val pickedDisplayName: String? = null,
+    val partitionName: String = "",
+    val showPartitionDialog: Boolean = false,
+    val feedback: FastbootOperationFeedbackUi = FastbootOperationFeedbackUi(),
+)
+
+@Immutable
+data class FlashImageActions(
+    val onBack: () -> Unit,
+    val onChooseImage: () -> Unit,
+    val onPartitionNameChange: (String) -> Unit,
+    val onConfirmFlash: () -> Unit,
+    val onDismissPartitionDialog: () -> Unit,
+    val onDismissStatus: () -> Unit,
+)
+
+@Immutable
+data class BootImageUiState(
+    val pickedDisplayName: String? = null,
+    val feedback: FastbootOperationFeedbackUi = FastbootOperationFeedbackUi(),
+)
+
+@Immutable
+data class BootImageActions(
+    val onBack: () -> Unit,
+    val onChooseAndBoot: () -> Unit,
+    val onDismissStatus: () -> Unit,
+)
+
+private fun FastbootViewModel.toOperationFeedbackUi(): FastbootOperationFeedbackUi {
+    val progress = currentProgress
+    val hasDeterminate = progress != null && progress.total > 0
+    val fraction = if (hasDeterminate) {
+        (progress!!.current.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f)
+    } else {
+        null
+    }
+    val detail = if (hasDeterminate) {
+        val percent = ((progress!!.current.toDouble() / progress.total.toDouble()) * 100).toInt()
+        "$percent% (${formatBytes(progress.current)} / ${formatBytes(progress.total)})"
+    } else {
+        null
+    }
+    return FastbootOperationFeedbackUi(
+        isBusy = isBusy,
+        currentOperation = currentOperation,
+        progressFraction = fraction,
+        progressDetail = detail,
+        lastOperationStatus = lastOperationStatus,
+    )
+}
+
 @Composable
-private fun OperationFeedback(vm: FastbootViewModel) {
-    if (vm.isBusy) {
+private fun OperationFeedback(
+    feedback: FastbootOperationFeedbackUi,
+    onDismissStatus: () -> Unit,
+) {
+    if (feedback.isBusy) {
         Spacer(modifier = Modifier.height(24.dp))
-        val progress = vm.currentProgress
         Card(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
             modifier = Modifier.fillMaxWidth(),
@@ -35,32 +100,35 @@ private fun OperationFeedback(vm: FastbootViewModel) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(modifier = Modifier.width(12.dp))
-                    Text(text = vm.currentOperation ?: stringResource(R.string.fastboot_working_placeholder), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = feedback.currentOperation ?: stringResource(R.string.fastboot_working_placeholder),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
-                if (progress != null && progress.total > 0) {
-                    val percent = ((progress.current.toDouble() / progress.total.toDouble()) * 100).toInt()
+                if (feedback.progressFraction != null) {
                     LinearProgressIndicator(
-                        progress = { (progress.current.toFloat() / progress.total.toFloat()).coerceIn(0f, 1f) },
+                        progress = { feedback.progressFraction },
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "$percent% (${formatBytes(progress.current)} / ${formatBytes(progress.total)})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    feedback.progressDetail?.let { detail ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             }
         }
-    } else if (vm.lastOperationStatus !is OperationStatus.Idle) {
+    } else if (feedback.lastOperationStatus !is OperationStatus.Idle) {
         Spacer(modifier = Modifier.height(24.dp))
-        OperationStatusCard(status = vm.lastOperationStatus, onDismiss = { vm.clearOperationStatus() })
+        OperationStatusCard(status = feedback.lastOperationStatus, onDismiss = onDismissStatus)
     }
 }
-
 
 @Composable
 fun FlashImageScreen(vm: FastbootViewModel, onBack: () -> Unit) {
@@ -80,8 +148,49 @@ fun FlashImageScreen(vm: FastbootViewModel, onBack: () -> Unit) {
         }
     }
 
+    val state = FlashImageUiState(
+        pickedDisplayName = picked?.displayName,
+        partitionName = partitionName,
+        showPartitionDialog = showPartitionDialog && picked != null,
+        feedback = vm.toOperationFeedbackUi(),
+    )
+
+    val actions = remember(vm, onBack, context) {
+        FlashImageActions(
+            onBack = onBack,
+            onChooseImage = { pickerLauncher.launch(arrayOf("*/*")) },
+            onPartitionNameChange = { partitionName = it },
+            onConfirmFlash = {
+                showPartitionDialog = false
+                val file = picked
+                if (file != null) {
+                    val pfd = context.contentResolver.openFileDescriptor(file.uri, "r")
+                    if (pfd != null) {
+                        val job = vm.flashImage(
+                            partition = partitionName.trim(),
+                            fd = pfd.fileDescriptor,
+                            size = file.size,
+                            displayName = file.displayName,
+                        )
+                        job.invokeOnCompletion { runCatching { pfd.close() } }
+                    }
+                }
+            },
+            onDismissPartitionDialog = { showPartitionDialog = false },
+            onDismissStatus = vm::clearOperationStatus,
+        )
+    }
+
+    FlashImageContent(state = state, actions = actions)
+}
+
+@Composable
+internal fun FlashImageContent(
+    state: FlashImageUiState,
+    actions: FlashImageActions,
+) {
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        FastbootDetailHeader(title = stringResource(R.string.fastboot_flash_title), onBack = onBack)
+        FastbootDetailHeader(title = stringResource(R.string.fastboot_flash_title), onBack = actions.onBack)
         Spacer(modifier = Modifier.height(8.dp))
 
         Text(
@@ -94,28 +203,31 @@ fun FlashImageScreen(vm: FastbootViewModel, onBack: () -> Unit) {
         FastbootActionTile(
             icon = Icons.Filled.FileUpload,
             title = stringResource(R.string.fastboot_choose_image),
-            description = picked?.displayName ?: stringResource(R.string.fastboot_no_file_selected),
-            enabled = !vm.isBusy,
-            onClick = { pickerLauncher.launch(arrayOf("*/*")) },
+            description = state.pickedDisplayName ?: stringResource(R.string.fastboot_no_file_selected),
+            enabled = !state.feedback.isBusy,
+            onClick = actions.onChooseImage,
         )
 
-        OperationFeedback(vm)
+        OperationFeedback(
+            feedback = state.feedback,
+            onDismissStatus = actions.onDismissStatus,
+        )
     }
 
-    if (showPartitionDialog && picked != null) {
+    if (state.showPartitionDialog && state.pickedDisplayName != null) {
         AlertDialog(
-            onDismissRequest = { showPartitionDialog = false },
+            onDismissRequest = actions.onDismissPartitionDialog,
             title = { Text(stringResource(R.string.fastboot_dialog_flash_partition_title)) },
             text = {
                 Column {
                     Text(
-                        text = stringResource(R.string.fastboot_dialog_flash_partition_msg, picked!!.displayName),
+                        text = stringResource(R.string.fastboot_dialog_flash_partition_msg, state.pickedDisplayName),
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedTextField(
-                        value = partitionName,
-                        onValueChange = { partitionName = it },
+                        value = state.partitionName,
+                        onValueChange = actions.onPartitionNameChange,
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         label = { Text(stringResource(R.string.fastboot_partition_name_label)) },
@@ -125,26 +237,15 @@ fun FlashImageScreen(vm: FastbootViewModel, onBack: () -> Unit) {
             },
             confirmButton = {
                 TextButton(
-                    enabled = partitionName.isNotBlank(),
-                    onClick = {
-                        showPartitionDialog = false
-                        val file = picked!!
-                        val pfd = context.contentResolver.openFileDescriptor(file.uri, "r")
-                        if (pfd != null) {
-                            val job = vm.flashImage(
-                                partition = partitionName.trim(),
-                                fd = pfd.fileDescriptor,
-                                size = file.size,
-                                displayName = file.displayName,
-                            )
-                            job.invokeOnCompletion { runCatching { pfd.close() } }
-                        }
-                    }
+                    enabled = state.partitionName.isNotBlank(),
+                    onClick = actions.onConfirmFlash,
                 ) { Text(stringResource(R.string.fastboot_btn_flash)) }
             },
             dismissButton = {
-                TextButton(onClick = { showPartitionDialog = false }) { Text(stringResource(R.string.fastboot_btn_cancel)) }
-            }
+                TextButton(onClick = actions.onDismissPartitionDialog) {
+                    Text(stringResource(R.string.fastboot_btn_cancel))
+                }
+            },
         )
     }
 }
@@ -168,8 +269,29 @@ fun BootImageScreen(vm: FastbootViewModel, onBack: () -> Unit) {
         }
     }
 
+    val state = BootImageUiState(
+        pickedDisplayName = displayName,
+        feedback = vm.toOperationFeedbackUi(),
+    )
+
+    val actions = remember(vm, onBack) {
+        BootImageActions(
+            onBack = onBack,
+            onChooseAndBoot = { pickerLauncher.launch(arrayOf("*/*")) },
+            onDismissStatus = vm::clearOperationStatus,
+        )
+    }
+
+    BootImageContent(state = state, actions = actions)
+}
+
+@Composable
+internal fun BootImageContent(
+    state: BootImageUiState,
+    actions: BootImageActions,
+) {
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        FastbootDetailHeader(title = stringResource(R.string.fastboot_boot_title), onBack = onBack)
+        FastbootDetailHeader(title = stringResource(R.string.fastboot_boot_title), onBack = actions.onBack)
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = stringResource(R.string.fastboot_boot_desc),
@@ -179,10 +301,13 @@ fun BootImageScreen(vm: FastbootViewModel, onBack: () -> Unit) {
         FastbootActionTile(
             icon = Icons.Filled.PlayCircle,
             title = stringResource(R.string.fastboot_choose_image_and_boot),
-            description = displayName ?: stringResource(R.string.fastboot_no_file_selected),
-            enabled = !vm.isBusy,
-            onClick = { pickerLauncher.launch(arrayOf("*/*")) },
+            description = state.pickedDisplayName ?: stringResource(R.string.fastboot_no_file_selected),
+            enabled = !state.feedback.isBusy,
+            onClick = actions.onChooseAndBoot,
         )
-        OperationFeedback(vm)
+        OperationFeedback(
+            feedback = state.feedback,
+            onDismissStatus = actions.onDismissStatus,
+        )
     }
 }
