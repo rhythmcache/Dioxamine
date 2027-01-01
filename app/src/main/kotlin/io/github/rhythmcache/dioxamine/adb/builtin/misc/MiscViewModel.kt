@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
-import io.github.rhythmcache.dioxamine.core.ShellResult
+import io.github.rhythmcache.dioxamine.core.ShellExecResult
 import io.github.rhythmcache.dioxamine.core.executeShellResult
 import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.CancellationException
@@ -24,11 +24,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 interface MiscDeviceClient {
-    suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellResult
+    suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellExecResult
 }
 
 class AdbMiscDeviceClient(val client: AdbClient) : MiscDeviceClient {
-    override suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellResult {
+    override suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellExecResult {
         return client.executeShellResult(command, supportsShellV2)
     }
 

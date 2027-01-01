@@ -1,6 +1,6 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.misc
 
-import io.github.rhythmcache.dioxamine.core.ShellResult
+import io.github.rhythmcache.dioxamine.core.ShellExecResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,20 +20,21 @@ class MiscViewModelTest {
         val shellReturned = CountDownLatch(1)
 
         val oldClient = object : MiscDeviceClient {
-            override suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellResult {
+            override suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellExecResult {
                 detectionStarted.countDown()
                 allowDetectionToReturn.await(2, TimeUnit.SECONDS)
                 shellReturned.countDown()
-                return ShellResult(
+                return ShellExecResult(
                     output = "mResumedActivity: ActivityRecord{123 u0 com.example.app/.MainActivity t1}",
+                    isSuccess = true,
                     exitCode = 0,
                 )
             }
         }
 
         val newClient = object : MiscDeviceClient {
-            override suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellResult {
-                return ShellResult(output = "", exitCode = 0)
+            override suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellExecResult {
+                return ShellExecResult(output = "", isSuccess = true, exitCode = 0)
             }
         }
 
