@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,6 +20,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
+
+private data class PendingPushTarget(
+    val deviceId: String,
+    val clientToken: Any?,
+    val targetDir: String
+)
+
+private data class PendingDownloadTarget(
+    val item: RemoteFileItem,
+    val deviceId: String,
+    val clientToken: Any?
+)
 
 internal interface FileManagerClientBridge {
     val deviceId: String
@@ -111,19 +124,58 @@ class FileManagerViewModel internal constructor(
     private val nextToastId = AtomicLong(0L)
     private var currentBridge: FileManagerClientBridge? = null
     private var daemonScope: CoroutineScope? = null
-    private var pendingDownloadFile: RemoteFileItem? = null
+    private var pendingPushTarget: PendingPushTarget? = null
+    private var pendingDownloadTarget: PendingDownloadTarget? = null
     private var loadJob: Job? = null
+    private val actionJobs = mutableSetOf<Job>()
 
-    internal fun setConnection(bridge: FileManagerClientBridge?, appContext: Context?, daemonScope: CoroutineScope) {
+    internal fun updateConnection(bridge: FileManagerClientBridge?, appContext: Context?, daemonScope: CoroutineScope) {
         this.daemonScope = daemonScope
-        if (currentBridge == null && bridge != null) {
+        val sameConnection = currentBridge?.deviceId == bridge?.deviceId &&
+            currentBridge?.clientToken === bridge?.clientToken
+        if (sameConnection) {
             currentBridge = bridge
-            if (_uiState.value.fileList.isEmpty() && !_uiState.value.isLoading) {
-                loadDirectory(_uiState.value.currentPath, appContext)
-            }
-        } else {
-            currentBridge = bridge
+            return
         }
+
+        val previousBridge = currentBridge
+        currentBridge = bridge
+        pendingPushTarget = null
+        pendingDownloadTarget = null
+        loadJob?.cancel()
+        loadJob = null
+        actionJobs.forEach { it.cancel() }
+        actionJobs.clear()
+
+        if (previousBridge != null) {
+            shutdownBridgeDxls(previousBridge, daemonScope)
+        }
+
+        _uiState.value = FileManagerUiState()
+        if (bridge != null) {
+            loadDirectory(_uiState.value.currentPath, appContext)
+        }
+    }
+
+    private fun shutdownBridgeDxls(bridge: FileManagerClientBridge, scope: CoroutineScope) {
+        scope.launch(ioDispatcher) {
+            try {
+                bridge.shutdownDxlsDaemon()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun onCleared() {
+        val bridge = currentBridge
+        val scope = daemonScope
+        currentBridge = null
+        if (bridge != null && scope != null) {
+            shutdownBridgeDxls(bridge, scope)
+        }
+        super.onCleared()
     }
 
     fun consumeToast(toastId: Long) {
@@ -142,9 +194,11 @@ class FileManagerViewModel internal constructor(
     fun loadDirectory(targetPath: String, appContext: Context?) {
         val bridge = currentBridge ?: return
         val scopeForDaemon = daemonScope ?: vmScope
+        loadJob?.cancel()
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
 
-        loadJob = vmScope.launch(ioDispatcher) {
+        val job = vmScope.launch(ioDispatcher) {
+            val thisJob = currentCoroutineContext()[Job]
             try {
                 val daemonReady = bridge.ensureDxlsDaemon(appContext, scopeForDaemon)
                 if (!daemonReady) {
@@ -152,6 +206,7 @@ class FileManagerViewModel internal constructor(
                 }
                 val result = bridge.listDirectory(targetPath)
                 withContext(mainDispatcher) {
+                    if (loadJob !== thisJob) return@withContext
                     _uiState.update {
                         it.copy(
                             currentPath = result.currentPath,
@@ -165,6 +220,7 @@ class FileManagerViewModel internal constructor(
                 throw e
             } catch (err: Exception) {
                 withContext(mainDispatcher) {
+                    if (loadJob !== thisJob) return@withContext
                     _uiState.update {
                         it.copy(
                             errorMessage = err.message ?: "Failed to list directory",
@@ -174,6 +230,7 @@ class FileManagerViewModel internal constructor(
                 }
             }
         }
+        loadJob = job
     }
 
     fun toggleSearch() {
@@ -203,19 +260,30 @@ class FileManagerViewModel internal constructor(
     }
 
     fun requestPush(launchPicker: () -> Unit) {
+        val bridge = currentBridge ?: return
         if (!_uiState.value.isDirectoryWritable) {
             emitResourceToast(R.string.file_manager_write_denied, isLong = true)
         } else {
+            pendingPushTarget = PendingPushTarget(
+                deviceId = bridge.deviceId,
+                clientToken = bridge.clientToken,
+                targetDir = _uiState.value.currentPath
+            )
             launchPicker()
         }
     }
 
     fun handlePushUris(uris: List<Uri>, appContext: Context) {
+        val target = pendingPushTarget
+        pendingPushTarget = null
         val bridge = currentBridge ?: return
+        if (target == null || target.deviceId != bridge.deviceId || target.clientToken !== bridge.clientToken) {
+            return
+        }
         if (uris.isEmpty()) return
-        val targetDir = _uiState.value.currentPath
+        val targetDir = target.targetDir
 
-        vmScope.launch(ioDispatcher) {
+        val job = vmScope.launch(ioDispatcher) {
             for (uri in uris) {
                 val (fileName, fileSize) = FileUtils.resolveNameAndSize(
                     appContext,
@@ -288,27 +356,53 @@ class FileManagerViewModel internal constructor(
                 }
             }
             withContext(mainDispatcher) {
-                loadDirectory(targetDir, appContext)
+                if (currentBridge === bridge) {
+                    loadDirectory(targetDir, appContext)
+                }
+            }
+        }
+        trackActionJob(job)
+    }
+
+    private fun trackActionJob(job: Job) {
+        actionJobs.add(job)
+        job.invokeOnCompletion {
+            vmScope.launch(mainDispatcher) {
+                actionJobs.remove(job)
             }
         }
     }
 
     fun requestDownload(item: RemoteFileItem, launchPicker: (String) -> Unit) {
+        val bridge = currentBridge ?: return
         _uiState.update { it.copy(selectedItem = item) }
         if (item.isDirectory) {
             emitResourceToast(R.string.file_manager_folder_download_unsupported)
         } else {
-            pendingDownloadFile = item
+            pendingDownloadTarget = PendingDownloadTarget(
+                item = item,
+                deviceId = bridge.deviceId,
+                clientToken = bridge.clientToken
+            )
             launchPicker(item.name)
         }
     }
 
     fun handlePullUri(localUri: Uri?, appContext: Context) {
-        val item = pendingDownloadFile ?: return
+        handlePullItem(localUri, appContext)
+    }
+
+    internal fun handlePullItem(localUri: Any?, appContext: Context?) {
+        val target = pendingDownloadTarget
+        pendingDownloadTarget = null
         val bridge = currentBridge ?: return
+        if (target == null || target.deviceId != bridge.deviceId || target.clientToken !== bridge.clientToken) {
+            return
+        }
+        val item = target.item
         if (localUri == null) return
 
-        vmScope.launch(ioDispatcher) {
+        val job = vmScope.launch(ioDispatcher) {
             withContext(mainDispatcher) {
                 _uiState.update { state ->
                     state.copy(
@@ -364,6 +458,7 @@ class FileManagerViewModel internal constructor(
                 }
             }
         }
+        trackActionJob(job)
     }
 
     fun openPropertiesDialog(item: RemoteFileItem) {
@@ -407,7 +502,7 @@ class FileManagerViewModel internal constructor(
         if (name.isEmpty()) return
 
         _uiState.update { it.copy(isOperating = true) }
-        vmScope.launch(ioDispatcher) {
+        val job = vmScope.launch(ioDispatcher) {
             val target = if (state.currentPath == "/") "/$name" else "${state.currentPath}/$name"
             try {
                 bridge.createFolder(target)
@@ -416,10 +511,13 @@ class FileManagerViewModel internal constructor(
             } catch (_: Exception) {
             }
             withContext(mainDispatcher) {
-                _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
-                loadDirectory(state.currentPath, appContext)
+                if (currentBridge === bridge) {
+                    _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
+                    loadDirectory(state.currentPath, appContext)
+                }
             }
         }
+        trackActionJob(job)
     }
 
     fun confirmRename(appContext: Context?) {
@@ -430,7 +528,7 @@ class FileManagerViewModel internal constructor(
         if (newPath.isEmpty()) return
 
         _uiState.update { it.copy(isOperating = true) }
-        vmScope.launch(ioDispatcher) {
+        val job = vmScope.launch(ioDispatcher) {
             try {
                 bridge.renameItem(item.path, newPath)
             } catch (e: CancellationException) {
@@ -438,10 +536,13 @@ class FileManagerViewModel internal constructor(
             } catch (_: Exception) {
             }
             withContext(mainDispatcher) {
-                _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
-                loadDirectory(state.currentPath, appContext)
+                if (currentBridge === bridge) {
+                    _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
+                    loadDirectory(state.currentPath, appContext)
+                }
             }
         }
+        trackActionJob(job)
     }
 
     fun confirmDelete(appContext: Context?) {
@@ -450,7 +551,7 @@ class FileManagerViewModel internal constructor(
         val bridge = currentBridge ?: return
 
         _uiState.update { it.copy(isOperating = true) }
-        vmScope.launch(ioDispatcher) {
+        val job = vmScope.launch(ioDispatcher) {
             try {
                 bridge.deleteItem(item.path)
             } catch (e: CancellationException) {
@@ -458,9 +559,12 @@ class FileManagerViewModel internal constructor(
             } catch (_: Exception) {
             }
             withContext(mainDispatcher) {
-                _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
-                loadDirectory(state.currentPath, appContext)
+                if (currentBridge === bridge) {
+                    _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
+                    loadDirectory(state.currentPath, appContext)
+                }
             }
         }
+        trackActionJob(job)
     }
 }

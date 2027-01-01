@@ -91,21 +91,6 @@ private fun FileManagerRoute(
         fmVm.handlePullUri(localUri, context.applicationContext)
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            if (client != null) {
-                daemonScope.launch(Dispatchers.IO) {
-                    try {
-                        FileManagerHelpers.shutdownDxlsDaemon(client)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-        }
-    }
-
     LaunchedEffect(activeDeviceId, client, activeConn?.label) {
         val bridge = if (activeDeviceId != null && client != null && activeConn != null) {
             AdbFileManagerClientBridge(
@@ -116,7 +101,7 @@ private fun FileManagerRoute(
         } else {
             null
         }
-        fmVm.setConnection(bridge, context.applicationContext, daemonScope)
+        fmVm.updateConnection(bridge, context.applicationContext, daemonScope)
     }
 
     LaunchedEffect(toastEvent) {
