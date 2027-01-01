@@ -19,6 +19,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.rhythmcache.dioxamine.R
 
+@Immutable
+data class ShellInputBarUiState(
+    val text: String = "",
+    val isBusy: Boolean = false,
+    val rawPathWarning: String? = null,
+    val showAttachButton: Boolean = false,
+    val isFetchAttach: Boolean = false,
+    val canSubmit: Boolean = false,
+)
+
+@Immutable
+data class ShellInputBarActions(
+    val onTextChange: (String) -> Unit,
+    val onProceedAnyway: () -> Unit,
+    val onAttachClick: () -> Unit,
+    val onSubmitClick: () -> Unit,
+)
+
 @Composable
 fun ShellInputBar(vm: FastbootViewModel, modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -59,53 +77,86 @@ fun ShellInputBar(vm: FastbootViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    Column(modifier = modifier.fillMaxWidth()) {
+    val pending = pendingOf(parsed)
+    val rawPathWarning = if (parsed is ParsedShellInput.NeedsFileRawPathDetected && !forceRawPath) {
+        parsed.detectedPath
+    } else {
+        null
+    }
+    val showAttach = pending != null &&
+        !(parsed is ParsedShellInput.NeedsFileRawPathDetected && forceRawPath)
 
-        if (parsed is ParsedShellInput.NeedsFileRawPathDetected && !forceRawPath) {
-            RawPathWarningCard(path = parsed.detectedPath, onProceedAnyway = { forceRawPath = true })
+    val state = ShellInputBarUiState(
+        text = text,
+        isBusy = vm.isBusy,
+        rawPathWarning = rawPathWarning,
+        showAttachButton = showAttach,
+        isFetchAttach = pending is PendingFileCommand.Fetch,
+        canSubmit = canSubmitDirectly(parsed, forceRawPath),
+    )
+
+    val actions = ShellInputBarActions(
+        onTextChange = { text = it },
+        onProceedAnyway = { forceRawPath = true },
+        onAttachClick = {
+            if (pending is PendingFileCommand.Fetch) {
+                fetchPartitionPending = pending.partition
+                savePicker.launch("${pending.partition}.img")
+            } else {
+                openPicker.launch(arrayOf("*/*"))
+            }
+        },
+        onSubmitClick = {
+            submit(vm, parsed, forceRawPath)
+            text = ""
+        },
+    )
+
+    ShellInputBarContent(
+        state = state,
+        actions = actions,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun ShellInputBarContent(
+    state: ShellInputBarUiState,
+    actions: ShellInputBarActions,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        state.rawPathWarning?.let { path ->
+            RawPathWarningCard(path = path, onProceedAnyway = actions.onProceedAnyway)
             Spacer(modifier = Modifier.height(8.dp))
         }
 
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-
-            val pending = pendingOf(parsed)
-            val showAttach = pending != null &&
-                !(parsed is ParsedShellInput.NeedsFileRawPathDetected && forceRawPath)
-
-            if (showAttach) {
-                val isFetch = pending is PendingFileCommand.Fetch
-                IconButton(onClick = {
-                    if (pending is PendingFileCommand.Fetch) {
-                        fetchPartitionPending = pending.partition
-                        savePicker.launch("${pending.partition}.img")
-                    } else {
-                        openPicker.launch(arrayOf("*/*"))
-                    }
-                }) {
+            if (state.showAttachButton) {
+                IconButton(onClick = actions.onAttachClick) {
                     Icon(
-                        imageVector = if (isFetch) Icons.Filled.Save else Icons.Filled.AttachFile,
-                        contentDescription = stringResource(if (isFetch) R.string.cd_choose_save_location else R.string.cd_attach_image),
+                        imageVector = if (state.isFetchAttach) Icons.Filled.Save else Icons.Filled.AttachFile,
+                        contentDescription = stringResource(
+                            if (state.isFetchAttach) R.string.cd_choose_save_location else R.string.cd_attach_image
+                        ),
                     )
                 }
             }
 
             OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
+                value = state.text,
+                onValueChange = actions.onTextChange,
                 singleLine = true,
                 placeholder = { Text(stringResource(R.string.fastboot_shell_placeholder)) },
                 modifier = Modifier.weight(1f),
-                enabled = !vm.isBusy,
+                enabled = !state.isBusy,
             )
 
             Spacer(modifier = Modifier.width(8.dp))
 
             IconButton(
-                enabled = !vm.isBusy && canSubmitDirectly(parsed, forceRawPath),
-                onClick = {
-                    submit(vm, parsed, forceRawPath)
-                    text = ""
-                },
+                enabled = !state.isBusy && state.canSubmit,
+                onClick = actions.onSubmitClick,
             ) {
                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = stringResource(R.string.cd_run))
             }
