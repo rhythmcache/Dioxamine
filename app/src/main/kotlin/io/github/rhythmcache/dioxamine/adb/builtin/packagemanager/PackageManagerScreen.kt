@@ -3,9 +3,11 @@ package io.github.rhythmcache.dioxamine.adb.builtin.packagemanager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,7 +38,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
@@ -64,8 +68,16 @@ fun PackageManagerScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val activityOwner: ViewModelStoreOwner = remember(context) {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is ComponentActivity) break
+            current = current.baseContext
+        }
+        current as? ViewModelStoreOwner
+    } ?: checkNotNull(LocalViewModelStoreOwner.current)
     val coroutineScope = rememberCoroutineScope()
-    val opsVm: PackageManagerOperationsViewModel = viewModel()
+    val opsVm: PackageManagerOperationsViewModel = viewModel(viewModelStoreOwner = activityOwner)
     val activeOperation by opsVm.activeOperation.collectAsStateWithLifecycle()
     val operationEvent by opsVm.latestEvent.collectAsStateWithLifecycle()
     val activeDeviceId = vm.activeDeviceId
@@ -87,7 +99,6 @@ fun PackageManagerScreen(
     var operationProgressMsg by remember { mutableStateOf<String?>(null) }
 
     var selectedAppForPull by remember { mutableStateOf<AppPackageItem?>(null) }
-    var pendingInstallTarget by remember { mutableStateOf<PackageTargetHandle?>(null) }
 
     // derivedStateOf also notices changed rows, not only added or removed ones.
     val allCount by remember { derivedStateOf { appList.size } }
@@ -128,10 +139,11 @@ fun PackageManagerScreen(
     val installPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
-        val target = pendingInstallTarget
-        pendingInstallTarget = null
-        if (uris.isEmpty() || target == null) return@rememberLauncherForActivityResult
-        opsVm.startInstall(context.applicationContext, target, uris)
+        if (uris.isEmpty()) {
+            opsVm.startPendingInstall(context.applicationContext, emptyList())
+            return@rememberLauncherForActivityResult
+        }
+        opsVm.startPendingInstall(context.applicationContext, uris)
     }
 
     var loadJob by remember { mutableStateOf<Job?>(null) }
@@ -361,11 +373,13 @@ fun PackageManagerScreen(
                                 val currentClient = client ?: return@IconButton
                                 val currentConn = activeConn ?: return@IconButton
                                 val currentId = activeDeviceId ?: return@IconButton
-                                pendingInstallTarget = AdbPackageTargetHandle(
-                                    deviceId = currentId,
-                                    deviceLabel = currentConn.label,
-                                    client = currentClient,
-                                    supportsShellV2 = currentConn.supportsShellV2
+                                opsVm.setPendingInstallTarget(
+                                    AdbPackageTargetHandle(
+                                        deviceId = currentId,
+                                        deviceLabel = currentConn.label,
+                                        client = currentClient,
+                                        supportsShellV2 = currentConn.supportsShellV2
+                                    )
                                 )
                                 installPickerLauncher.launch(arrayOf("*/*"))
                             }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -28,12 +29,10 @@ class PackageManagerOperationsViewModelTest {
     }
 
     @Test
-    fun install_boundToCapturedDevice_survivesScreenLeaveAndDeviceSwitch_andBlocksDuplicates() {
+    fun install_boundToCapturedDevice_survivesDeviceSwitch_andBlocksDuplicates() {
         val activityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val screenScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val installStarted = CountDownLatch(1)
         val allowInstallFinish = CountDownLatch(1)
-        val installFinished = CountDownLatch(1)
         val deviceAInstallCount = AtomicInteger(0)
         val deviceBInstallCount = AtomicInteger(0)
 
@@ -49,7 +48,6 @@ class PackageManagerOperationsViewModelTest {
                     deviceAInstallCount.incrementAndGet()
                     installStarted.countDown()
                     assertTrue(allowInstallFinish.await(3, TimeUnit.SECONDS))
-                    installFinished.countDown()
                 }
             )
             val deviceB = FakeTargetHandle(
@@ -62,13 +60,15 @@ class PackageManagerOperationsViewModelTest {
 
             val dummyUris = listOf("file:///tmp/app.apk")
 
-            assertTrue(opsVm.startInstallItems(appContext = null, target = deviceA, uris = dummyUris))
+            // Target captured when picker opens survives until picker returns
+            opsVm.setPendingInstallTarget(deviceA)
+            assertTrue(opsVm.startPendingInstallItems(appContext = null, uris = dummyUris))
             assertTrue("Expected install to start", installStarted.await(2, TimeUnit.SECONDS))
 
-            // Simulate leaving the screen (cancelling screen scope) and switching active device to dev-b
-            screenScope.cancel()
+            // Pending target was consumed
+            assertFalse(opsVm.startPendingInstallItems(appContext = null, uris = dummyUris))
 
-            // Duplicate install/uninstall runs must be blocked while active
+            // Duplicate install/uninstall runs on another device must be blocked while active
             assertFalse(opsVm.startInstallItems(appContext = null, target = deviceB, uris = dummyUris))
             assertFalse(opsVm.startUninstall(target = deviceB, packageName = "com.example.app", appLabel = "Example"))
 
@@ -80,8 +80,7 @@ class PackageManagerOperationsViewModelTest {
             assertEquals("Pixel A", progress?.deviceLabel)
 
             allowInstallFinish.countDown()
-            assertTrue("Expected install on dev-a to finish", installFinished.await(2, TimeUnit.SECONDS))
-            Thread.sleep(50)
+            runBlocking { opsVm.awaitActiveOperation() }
 
             assertEquals(1, deviceAInstallCount.get())
             assertEquals(0, deviceBInstallCount.get())
@@ -97,7 +96,6 @@ class PackageManagerOperationsViewModelTest {
             assertFalse(PackageManagerOperationsViewModel.shouldRefreshForDevice(event, "dev-b"))
         } finally {
             allowInstallFinish.countDown()
-            screenScope.cancel()
             activityScope.cancel()
         }
     }
@@ -128,7 +126,7 @@ class PackageManagerOperationsViewModelTest {
             assertFalse(opsVm.startUninstall(deviceA, "com.other.app", "Other"))
 
             allowUninstallFinish.countDown()
-            Thread.sleep(50)
+            runBlocking { opsVm.awaitActiveOperation() }
 
             val event = opsVm.latestEvent.value as? PackageOperationEvent.UninstallSucceeded
             assertNotNull(event)

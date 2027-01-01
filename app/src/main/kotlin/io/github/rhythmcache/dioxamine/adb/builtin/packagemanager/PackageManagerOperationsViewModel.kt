@@ -101,12 +101,36 @@ class PackageManagerOperationsViewModel internal constructor(
 
     private val nextEventId = AtomicLong(0L)
     private var activeJob: Job? = null
+    private var pendingInstallTarget: PackageTargetHandle? = null
 
     private val _activeOperation = MutableStateFlow<PackageOperationProgress?>(null)
     val activeOperation: StateFlow<PackageOperationProgress?> = _activeOperation.asStateFlow()
 
     private val _latestEvent = MutableStateFlow<PackageOperationEvent?>(null)
     val latestEvent: StateFlow<PackageOperationEvent?> = _latestEvent.asStateFlow()
+
+    internal fun setPendingInstallTarget(target: PackageTargetHandle) {
+        pendingInstallTarget = target
+    }
+
+    internal fun startPendingInstall(
+        appContext: Context?,
+        uris: List<Uri>
+    ): Boolean = startPendingInstallItems(appContext, uris)
+
+    internal fun startPendingInstallItems(
+        appContext: Context?,
+        uris: List<Any>
+    ): Boolean {
+        val target = pendingInstallTarget
+        pendingInstallTarget = null
+        if (target == null) return false
+        return startInstallItems(appContext, target, uris)
+    }
+
+    internal suspend fun awaitActiveOperation() {
+        activeJob?.join()
+    }
 
     internal fun startInstall(
         appContext: Context?,
