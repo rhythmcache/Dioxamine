@@ -5,11 +5,15 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
-import io.github.rhythmcache.dioxamine.core.executeShell
+import io.github.rhythmcache.dioxamine.core.ShellResult
 import io.github.rhythmcache.dioxamine.core.executeShellResult
 import io.github.rhythmcache.dioxamine.core.shellQuote
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -19,13 +23,30 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+interface MiscDeviceClient {
+    suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellResult
+}
+
+class AdbMiscDeviceClient(val client: AdbClient) : MiscDeviceClient {
+    override suspend fun executeShellResult(command: String, supportsShellV2: Boolean): ShellResult {
+        return client.executeShellResult(command, supportsShellV2)
+    }
+
+    override fun equals(other: Any?): Boolean = other is AdbMiscDeviceClient && other.client === client
+    override fun hashCode(): Int = System.identityHashCode(client)
+}
+
 class MiscViewModel(
-    private val appContext: Context,
-    initialClient: AdbClient? = null,
+    private val appContext: Context? = null,
+    initialClient: MiscDeviceClient? = null,
     initialSupportsShellV2: Boolean = true,
+    private val scopeOverride: CoroutineScope? = null,
 ) : ViewModel() {
 
-    private var activeClient: AdbClient? = initialClient
+    private val vmScope: CoroutineScope
+        get() = scopeOverride ?: viewModelScope
+
+    private var activeClient: MiscDeviceClient? = initialClient
     private var supportsShellV2: Boolean = initialSupportsShellV2
 
     private val actionJobs = HashMap<String, Job>()
@@ -37,8 +58,8 @@ class MiscViewModel(
     private val _events = MutableSharedFlow<MiscUiEvent>(extraBufferCapacity = 4)
     val events: SharedFlow<MiscUiEvent> = _events.asSharedFlow()
 
-    fun updateConnection(client: AdbClient?, supportsShellV2: Boolean) {
-        val clientChanged = activeClient !== client
+    fun updateConnection(client: MiscDeviceClient?, supportsShellV2: Boolean) {
+        val clientChanged = activeClient != client
         activeClient = client
         this.supportsShellV2 = supportsShellV2
         if (clientChanged) {
@@ -91,16 +112,18 @@ class MiscViewModel(
             _events.tryEmit(MiscUiEvent.ShowToast(R.string.adb_misc_not_connected))
             return
         }
+        val useShellV2 = supportsShellV2
         setRunning("kill_app", true)
         launchAction("kill_app") {
-            val pkg = detectForegroundPackage(client, supportsShellV2)
+            val pkg = detectForegroundPackage(client, useShellV2)
+            currentCoroutineContext().ensureActive()
             if (pkg != null) {
-                runActionSuspend("kill_app", client, supportsShellV2, "am force-stop $pkg") {
+                runActionSuspend("kill_app", client, useShellV2, "am force-stop $pkg") {
                     "Force stopped package: $pkg"
                 }
             } else {
                 setRunning("kill_app", false)
-                setOutput("kill_app", TileOutput(appContext.getString(R.string.adb_misc_no_foreground_app), isError = true))
+                setOutput("kill_app", TileOutput(appContext?.getString(R.string.adb_misc_no_foreground_app) ?: "No foreground app detected", isError = true))
             }
         }
     }
@@ -111,14 +134,16 @@ class MiscViewModel(
             _events.tryEmit(MiscUiEvent.ShowToast(R.string.adb_misc_not_connected))
             return
         }
+        val useShellV2 = supportsShellV2
         setRunning("clear_app", true)
         launchAction("clear_app") {
-            val pkg = detectForegroundPackage(client, supportsShellV2)
+            val pkg = detectForegroundPackage(client, useShellV2)
+            currentCoroutineContext().ensureActive()
             setRunning("clear_app", false)
             if (pkg != null) {
                 _uiState.update { it.copy(pendingClearPackage = pkg) }
             } else {
-                setOutput("clear_app", TileOutput(appContext.getString(R.string.adb_misc_no_foreground_app), isError = true))
+                setOutput("clear_app", TileOutput(appContext?.getString(R.string.adb_misc_no_foreground_app) ?: "No foreground app detected", isError = true))
             }
         }
     }
@@ -136,7 +161,7 @@ class MiscViewModel(
             id = "auto_rotate",
             table = "system",
             key = "accelerometer_rotation",
-            label = appContext.getString(R.string.adb_misc_auto_rotate_title),
+            label = appContext?.getString(R.string.adb_misc_auto_rotate_title) ?: "Auto-rotate",
         )
     }
 
@@ -145,7 +170,7 @@ class MiscViewModel(
             id = "show_touches",
             table = "system",
             key = "show_touches",
-            label = appContext.getString(R.string.adb_misc_show_touches_title),
+            label = appContext?.getString(R.string.adb_misc_show_touches_title) ?: "Show touches",
         )
     }
 
@@ -154,7 +179,7 @@ class MiscViewModel(
             id = "pointer_location",
             table = "system",
             key = "pointer_location",
-            label = appContext.getString(R.string.adb_misc_pointer_location_title),
+            label = appContext?.getString(R.string.adb_misc_pointer_location_title) ?: "Pointer location",
         )
     }
 
@@ -318,8 +343,15 @@ class MiscViewModel(
         val client = activeClient ?: return
         val useShellV2 = supportsShellV2
         dialogInfoJob?.cancel()
-        dialogInfoJob = viewModelScope.launch(Dispatchers.IO) {
-            val output = runCatching { client.executeShell(command, useShellV2) }.getOrNull()
+        dialogInfoJob = vmScope.launch(Dispatchers.IO) {
+            val output = try {
+                client.executeShellResult(command, useShellV2).output
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            currentCoroutineContext().ensureActive()
             if (output != null) {
                 onSuccess(output.trim())
             }
@@ -345,22 +377,26 @@ class MiscViewModel(
 
     private suspend fun runActionSuspend(
         id: String,
-        client: AdbClient,
+        client: MiscDeviceClient,
         useShellV2: Boolean,
         command: String,
         customOutputSuccess: ((String) -> String)? = null,
     ) {
-        runCatching {
+        try {
             val result = client.executeShellResult(command, useShellV2)
+            currentCoroutineContext().ensureActive()
             val isError = !result.isSuccess
             val displayText = if (!isError && customOutputSuccess != null) {
                 customOutputSuccess(result.output)
             } else {
-                result.output.ifBlank { appContext.getString(R.string.adb_misc_executed_success) }
+                result.output.ifBlank { appContext?.getString(R.string.adb_misc_executed_success) ?: "Executed successfully" }
             }
             setOutput(id, TileOutput(displayText, isError))
             setRunning(id, false)
-        }.onFailure { e ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
             setOutput(id, TileOutput("Error: ${e.message}", isError = true))
             setRunning(id, false)
         }
@@ -371,16 +407,18 @@ class MiscViewModel(
         val useShellV2 = supportsShellV2
         setRunning(id, true)
         launchAction(id) {
-            runCatching {
+            try {
                 val current = client.executeShellResult("settings get $table $key", useShellV2)
+                currentCoroutineContext().ensureActive()
                 val currentVal = current.output.trim()
                 val nextVal = if (currentVal == "1") "0" else "1"
                 val setResult = client.executeShellResult("settings put $table $key $nextVal", useShellV2)
+                currentCoroutineContext().ensureActive()
                 if (setResult.isSuccess) {
                     val stateText = if (nextVal == "1") {
-                        appContext.getString(R.string.adb_misc_state_enabled)
+                        appContext?.getString(R.string.adb_misc_state_enabled) ?: "Enabled"
                     } else {
-                        appContext.getString(R.string.adb_misc_state_disabled)
+                        appContext?.getString(R.string.adb_misc_state_disabled) ?: "Disabled"
                     }
                     setOutput(id, TileOutput("$label: $stateText", isError = false))
                 } else {
@@ -388,7 +426,10 @@ class MiscViewModel(
                     setOutput(id, TileOutput("Error: $err", isError = true))
                 }
                 setRunning(id, false)
-            }.onFailure { e ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
                 setOutput(id, TileOutput("Error: ${e.message}", isError = true))
                 setRunning(id, false)
             }
@@ -396,23 +437,33 @@ class MiscViewModel(
     }
 
     private suspend fun detectForegroundPackage(
-        client: AdbClient,
+        client: MiscDeviceClient,
         useShellV2: Boolean,
     ): String? {
-        var dump = runCatching {
-            client.executeShell(
+        var dump = try {
+            client.executeShellResult(
                 "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'",
                 useShellV2
-            )
-        }.getOrDefault("")
+            ).output
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
+        currentCoroutineContext().ensureActive()
 
         if (dump.isBlank()) {
-            dump = runCatching {
-                client.executeShell(
+            dump = try {
+                client.executeShellResult(
                     "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
                     useShellV2
-                )
-            }.getOrDefault("")
+                ).output
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ""
+            }
+            currentCoroutineContext().ensureActive()
         }
 
         val regex = Regex("""(?:\s|u0\s+|/)([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)/""")
@@ -429,7 +480,7 @@ class MiscViewModel(
 
     private fun launchAction(id: String, block: suspend () -> Unit) {
         actionJobs[id]?.cancel()
-        actionJobs[id] = viewModelScope.launch(Dispatchers.IO) {
+        actionJobs[id] = vmScope.launch(Dispatchers.IO) {
             block()
         }
     }

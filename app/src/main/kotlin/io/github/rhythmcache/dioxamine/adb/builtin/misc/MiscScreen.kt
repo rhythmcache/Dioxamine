@@ -80,13 +80,14 @@ private fun MiscRoute(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val miscClient = remember(client) { client?.let(::AdbMiscDeviceClient) }
     val miscVm: MiscViewModel = viewModel(
         factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return MiscViewModel(
                     appContext = context.applicationContext,
-                    initialClient = client,
+                    initialClient = miscClient,
                     initialSupportsShellV2 = supportsShellV2,
                 ) as T
             }
@@ -94,8 +95,8 @@ private fun MiscRoute(
     )
     val state by miscVm.uiState.collectAsState(context = Dispatchers.Main.immediate)
 
-    LaunchedEffect(client, supportsShellV2) {
-        miscVm.updateConnection(client, supportsShellV2)
+    LaunchedEffect(miscClient, supportsShellV2) {
+        miscVm.updateConnection(miscClient, supportsShellV2)
     }
 
     LaunchedEffect(miscVm) {
