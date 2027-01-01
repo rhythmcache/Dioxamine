@@ -484,6 +484,7 @@
     <string name="pkg_manager_pulling">Pulling package…</string>
     <string name="pkg_manager_pull_success">Pulled %1$s successfully</string>
     <string name="pkg_manager_pull_failed">Pull failed: %1$s</string>
+    <string name="pkg_manager_pull_device_changed">Pull aborted: active device changed from %1$s</string>
     <string name="pkg_manager_uninstall_confirm_title">Uninstall App?</string>
     <string name="pkg_manager_uninstall_confirm_msg">Are you sure you want to uninstall %1$s (%2$s) from target device?</string>
     <string name="pkg_manager_uninstall_success">%1$s uninstalled successfully</string>
