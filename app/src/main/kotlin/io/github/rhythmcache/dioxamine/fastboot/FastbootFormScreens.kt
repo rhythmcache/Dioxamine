@@ -12,10 +12,47 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import io.github.rhythmcache.dioxamine.R
 
+@Immutable
+data class VariablesUiState(
+    val key: String = "",
+    val isBusy: Boolean = false,
+    val lastOperationStatus: OperationStatus = OperationStatus.Idle,
+)
+
+@Immutable
+data class VariablesActions(
+    val onBack: () -> Unit,
+    val onKeyChange: (String) -> Unit,
+    val onGetAllVars: () -> Unit,
+    val onGetVar: () -> Unit,
+    val onDismissStatus: () -> Unit,
+)
+
 @Composable
 fun VariablesScreen(vm: FastbootViewModel, onBack: () -> Unit) {
     var key by remember { mutableStateOf("") }
+    val state = VariablesUiState(
+        key = key,
+        isBusy = vm.isBusy,
+        lastOperationStatus = vm.lastOperationStatus,
+    )
+    val actions = remember(vm, onBack) {
+        VariablesActions(
+            onBack = onBack,
+            onKeyChange = { key = it },
+            onGetAllVars = vm::getAllVars,
+            onGetVar = { vm.getVar(key.trim()) },
+            onDismissStatus = vm::clearOperationStatus,
+        )
+    }
+    VariablesContent(state = state, actions = actions)
+}
 
+@Composable
+internal fun VariablesContent(
+    state: VariablesUiState,
+    actions: VariablesActions,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -23,7 +60,7 @@ fun VariablesScreen(vm: FastbootViewModel, onBack: () -> Unit) {
             .imePadding()
             .verticalScroll(rememberScrollState())
     ) {
-        FastbootDetailHeader(title = stringResource(R.string.fastboot_vars_title), onBack = onBack)
+        FastbootDetailHeader(title = stringResource(R.string.fastboot_vars_title), onBack = actions.onBack)
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = stringResource(R.string.fastboot_vars_desc),
@@ -31,8 +68,8 @@ fun VariablesScreen(vm: FastbootViewModel, onBack: () -> Unit) {
         )
         Spacer(modifier = Modifier.height(16.dp))
         OutlinedTextField(
-            value = key,
-            onValueChange = { key = it },
+            value = state.key,
+            onValueChange = actions.onKeyChange,
             singleLine = true,
             shape = RoundedCornerShape(12.dp),
             label = { Text(stringResource(R.string.fastboot_var_name_label)) },
@@ -44,19 +81,19 @@ fun VariablesScreen(vm: FastbootViewModel, onBack: () -> Unit) {
             modifier = Modifier.align(Alignment.End),
         ) {
             OutlinedButton(
-                enabled = !vm.isBusy,
-                onClick = { vm.getAllVars() },
+                enabled = !state.isBusy,
+                onClick = actions.onGetAllVars,
             ) { Text(stringResource(R.string.fastboot_btn_get_all)) }
             Button(
-                enabled = key.isNotBlank() && !vm.isBusy,
-                onClick = { vm.getVar(key.trim()) },
+                enabled = state.key.isNotBlank() && !state.isBusy,
+                onClick = actions.onGetVar,
             ) { Text(stringResource(R.string.fastboot_btn_get_var)) }
         }
 
         Spacer(modifier = Modifier.height(16.dp))
         OperationStatusCard(
-            status = vm.lastOperationStatus,
-            onDismiss = { vm.clearOperationStatus() },
+            status = state.lastOperationStatus,
+            onDismiss = actions.onDismissStatus,
         )
     }
 }
