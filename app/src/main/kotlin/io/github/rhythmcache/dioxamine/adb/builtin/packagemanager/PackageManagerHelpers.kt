@@ -11,6 +11,7 @@ import io.github.rhythmcache.dioxamine.core.LONG_SHELL_TIMEOUT_MS
 import io.github.rhythmcache.dioxamine.core.executeShell
 import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
@@ -304,7 +305,7 @@ internal object PackageManagerHelpers {
         try {
             val killStream = openStream("shell:pkill -f DioxAgent || killall DioxAgent || pkill -f PkgDump")
             coroutineScope {
-                val closer = launch(Dispatchers.IO) {
+                val closer = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
                     try {
                         awaitCancellation()
                     } finally {
@@ -329,34 +330,41 @@ internal object PackageManagerHelpers {
 
         val cmd = "CLASSPATH=${Constants.DEVICE_TMP_DIR}/diox-agent.jar app_process / DioxAgent --icons"
         val stream = openStream("exec:$cmd")
-        coroutineScope {
-            val closer = launch(Dispatchers.IO) {
+        try {
+            coroutineScope {
+                val closer = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        runCatching { stream.close() }
+                    }
+                }
                 try {
-                    awaitCancellation()
+                    val stdoutStream = RawStdoutStream { stream.recv() }
+
+                    if (!stdoutStream.findMagic()) {
+                        throw Exception("Could not locate PKGD magic header in stream")
+                    }
+
+                    val version = stdoutStream.readByte().toInt()
+
+                    var recordCount = 0
+                    while (currentCoroutineContext().isActive) {
+                        val item = stdoutStream.readNextAppPackageItem() ?: break
+                        recordCount++
+                        onItem(item)
+                    }
+                    AppLogger.i("PKGDUMP_DIAGNOSTIC", ">>> [PKGDUMP_DIAGNOSTIC] STREAM_FINISHED total_records=$recordCount")
                 } finally {
+                    closer.cancel()
                     runCatching { stream.close() }
                 }
             }
-            try {
-                val stdoutStream = RawStdoutStream { stream.recv() }
-
-                if (!stdoutStream.findMagic()) {
-                    throw Exception("Could not locate PKGD magic header in stream")
-                }
-
-                val version = stdoutStream.readByte().toInt()
-
-                var recordCount = 0
-                while (currentCoroutineContext().isActive) {
-                    val item = stdoutStream.readNextAppPackageItem() ?: break
-                    recordCount++
-                    onItem(item)
-                }
-                AppLogger.i("PKGDUMP_DIAGNOSTIC", ">>> [PKGDUMP_DIAGNOSTIC] STREAM_FINISHED total_records=$recordCount")
-            } finally {
-                closer.cancel()
-                runCatching { stream.close() }
-            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw e
         }
     }
 }
