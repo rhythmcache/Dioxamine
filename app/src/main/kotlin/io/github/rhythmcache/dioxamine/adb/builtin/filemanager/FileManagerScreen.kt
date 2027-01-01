@@ -39,6 +39,7 @@ import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import io.github.rhythmcache.dioxamine.core.Constants
 import io.github.rhythmcache.dioxamine.core.formatFileSize
+import io.github.rhythmcache.dioxamine.core.shellQuote
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -65,6 +66,15 @@ data class RemoteFileItem(
 )
 
 private enum class ActiveDialog { NONE, PROPERTIES, CREATE_FOLDER, RENAME, DELETE }
+
+internal fun buildCreateFolderCommand(targetPath: String): String =
+    "mkdir -p ${shellQuote(targetPath)}"
+
+internal fun buildRenameCommand(oldPath: String, newPath: String): String =
+    "mv ${shellQuote(oldPath)} ${shellQuote(newPath)}"
+
+internal fun buildDeleteCommand(targetPath: String): String =
+    "rm -rf ${shellQuote(targetPath)}"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -617,7 +627,7 @@ fun FileManagerScreen(
                             coroutineScope.launch(Dispatchers.IO) {
                                 val target = if (currentPath == "/") "/$name" else "$currentPath/$name"
                                 runCatching {
-                                    val stream = client.open("shell:mkdir -p '$target'")
+                                    val stream = client.open("shell:${buildCreateFolderCommand(target)}")
                                     stream.close()
                                 }
                                 withContext(Dispatchers.Main) {
@@ -667,7 +677,7 @@ fun FileManagerScreen(
                             isOperating = true
                             coroutineScope.launch(Dispatchers.IO) {
                                 runCatching {
-                                    val stream = client.open("shell:mv '${item.path}' '$newPath'")
+                                    val stream = client.open("shell:${buildRenameCommand(item.path, newPath)}")
                                     stream.close()
                                 }
                                 withContext(Dispatchers.Main) {
@@ -707,7 +717,7 @@ fun FileManagerScreen(
                             isOperating = true
                             coroutineScope.launch(Dispatchers.IO) {
                                 runCatching {
-                                    val stream = client.open("shell:rm -rf '${item.path}'")
+                                    val stream = client.open("shell:${buildDeleteCommand(item.path)}")
                                     stream.close()
                                 }
                                 withContext(Dispatchers.Main) {
