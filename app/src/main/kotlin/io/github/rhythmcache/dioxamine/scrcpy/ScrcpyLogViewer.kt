@@ -102,7 +102,7 @@ private fun ScrcpyLogViewerRoute(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? ->
         logVm.handleExportResult(hasUri = uri != null) {
-            writeLogsZipToUri(context, uri!!, currentActiveConn, currentConfig)
+            writeLogsZipToUri(context.applicationContext, uri!!, currentActiveConn, currentConfig)
         }
     }
 

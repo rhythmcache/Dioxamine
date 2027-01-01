@@ -114,6 +114,10 @@ class ScrcpyRecordingsViewModel internal constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: Exception) {
+                _uiState.update { state ->
+                    state.copy(loadedThumbnails = state.loadedThumbnails + key)
+                }
             } finally {
                 inFlightThumbnails.remove(key)
             }
