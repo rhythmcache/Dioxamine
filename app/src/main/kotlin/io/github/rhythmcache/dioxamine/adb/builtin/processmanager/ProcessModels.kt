@@ -1,7 +1,9 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.processmanager
 
+import androidx.compose.runtime.Immutable
 import io.github.rhythmcache.dioxamine.core.formatKb
 
+@Immutable
 data class ProcessItem(
     val pid: Int,
     val uid: Int,
@@ -26,6 +28,7 @@ data class ProcessItem(
         get() = uid >= 10000 && !isSystemApp
 }
 
+@Immutable
 data class SystemMemoryStats(
     val totalRamKb: Long,
     val availRamKb: Long,
