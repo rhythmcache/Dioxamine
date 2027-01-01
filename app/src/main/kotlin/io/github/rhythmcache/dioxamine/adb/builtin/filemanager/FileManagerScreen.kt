@@ -1,7 +1,10 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.filemanager
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +33,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -50,6 +54,15 @@ fun FileManagerScreen(
     vm: AdbViewModel,
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
+    val activityOwner: ViewModelStoreOwner = remember(context) {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is ComponentActivity) break
+            current = current.baseContext
+        }
+        current as? ViewModelStoreOwner
+    } ?: checkNotNull(LocalViewModelStoreOwner.current)
     val screenOwner = rememberViewModelStoreOwner()
     val activeDeviceId = vm.activeDeviceId
     val client = vm.activeClient()
@@ -57,6 +70,7 @@ fun FileManagerScreen(
 
     CompositionLocalProvider(LocalViewModelStoreOwner provides screenOwner) {
         FileManagerRoute(
+            activityOwner = activityOwner,
             activeDeviceId = activeDeviceId,
             client = client,
             activeConn = activeConn,
@@ -68,6 +82,7 @@ fun FileManagerScreen(
 
 @Composable
 private fun FileManagerRoute(
+    activityOwner: ViewModelStoreOwner,
     activeDeviceId: String?,
     client: AdbClient?,
     activeConn: DeviceConnection?,
@@ -76,22 +91,48 @@ private fun FileManagerRoute(
 ) {
     val context = LocalContext.current
     val fmVm: FileManagerViewModel = viewModel()
-    val uiState by fmVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val opsVm: FileManagerOperationsViewModel = viewModel(viewModelStoreOwner = activityOwner)
+    val rawUiState by fmVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val toastEvent by fmVm.toastEvent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val activeTransfer by opsVm.activeTransfer.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val transferEvent by opsVm.latestEvent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val uiState = remember(rawUiState, activeDeviceId, activeTransfer) {
+        val transfer = activeTransfer
+        val updatedList = if (transfer != null && transfer.deviceId == activeDeviceId) {
+            rawUiState.fileList.map { item ->
+                if (item.path == transfer.remotePath) {
+                    when (transfer.kind) {
+                        FileTransferKind.UPLOAD -> item.copy(isUploading = true, uploadProgress = transfer.progress)
+                        FileTransferKind.DOWNLOAD -> item.copy(isDownloading = true, downloadProgress = transfer.progress)
+                    }
+                } else {
+                    item
+                }
+            }
+        } else {
+            rawUiState.fileList
+        }
+        rawUiState.copy(
+            activeDeviceId = activeDeviceId,
+            fileList = updatedList,
+            activeTransfer = transfer
+        )
+    }
 
     val pushLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
-        fmVm.handlePushUris(uris, context.applicationContext)
+        opsVm.startPendingUpload(context.applicationContext, uris)
     }
 
     val pullLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { localUri: Uri? ->
-        fmVm.handlePullUri(localUri, context.applicationContext)
+        opsVm.startPendingDownload(context.applicationContext, localUri)
     }
 
     LaunchedEffect(activeDeviceId, client, activeConn?.label) {
+        opsVm.clearPendingForDeviceChange(activeDeviceId, client)
         val bridge = if (activeDeviceId != null && client != null && activeConn != null) {
             AdbFileManagerClientBridge(
                 deviceId = activeDeviceId,
@@ -102,6 +143,33 @@ private fun FileManagerRoute(
             null
         }
         fmVm.updateConnection(bridge, context.applicationContext, daemonScope)
+    }
+
+    LaunchedEffect(transferEvent, activeDeviceId) {
+        val event = transferEvent ?: return@LaunchedEffect
+        val message = when (event) {
+            is FileTransferEvent.UploadSucceeded -> {
+                if (event.deviceId == activeDeviceId && fmVm.uiState.value.currentPath == event.remoteDir) {
+                    fmVm.loadDirectory(event.remoteDir, context.applicationContext)
+                }
+                "${event.fileName} (${event.deviceLabel})"
+            }
+            is FileTransferEvent.UploadFailed -> {
+                "${context.getString(R.string.file_manager_upload_failed, event.fileName, event.error)} (${event.deviceLabel})"
+            }
+            is FileTransferEvent.DownloadSucceeded -> {
+                "${context.getString(R.string.file_manager_download_success, event.fileName)} (${event.deviceLabel})"
+            }
+            is FileTransferEvent.DownloadFailed -> {
+                "${context.getString(R.string.file_manager_download_failed, event.error)} (${event.deviceLabel})"
+            }
+        }
+        Toast.makeText(
+            context,
+            message,
+            if (event is FileTransferEvent.UploadFailed || event is FileTransferEvent.DownloadFailed) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+        ).show()
+        opsVm.consumeEvent(event.id)
     }
 
     LaunchedEffect(toastEvent) {
@@ -128,7 +196,7 @@ private fun FileManagerRoute(
         fmVm.handleBack(onBack, context.applicationContext)
     }
 
-    val actions = remember(fmVm, context, onBack) {
+    val actions = remember(fmVm, opsVm, context, onBack, activeDeviceId, client, activeConn?.label) {
         FileManagerActions(
             onBack = onBack,
             onNavigate = { path -> fmVm.loadDirectory(path, context.applicationContext) },
@@ -136,7 +204,17 @@ private fun FileManagerRoute(
             onToggleSearch = { fmVm.toggleSearch() },
             onSearchQueryChange = { query -> fmVm.updateSearchQuery(query) },
             onClearSearch = { fmVm.clearSearch() },
-            onPushClick = { fmVm.requestPush { pushLauncher.launch(arrayOf("*/*")) } },
+            onPushClick = {
+                if (activeDeviceId == null || client == null || activeConn == null) return@FileManagerActions
+                if (!fmVm.uiState.value.isDirectoryWritable) {
+                    Toast.makeText(context, context.getString(R.string.file_manager_write_denied), Toast.LENGTH_LONG).show()
+                    return@FileManagerActions
+                }
+                val handle = AdbFileTransferTargetHandle(activeDeviceId, activeConn.label, client)
+                if (opsVm.setPendingUpload(handle, fmVm.uiState.value.currentPath)) {
+                    pushLauncher.launch(arrayOf("*/*"))
+                }
+            },
             onOpenCreateFolderDialog = { fmVm.openCreateFolderDialog() },
             onDialogInputChange = { value -> fmVm.updateDialogInput(value) },
             onConfirmCreateFolder = { fmVm.confirmCreateFolder(context.applicationContext) },
@@ -151,7 +229,17 @@ private fun FileManagerRoute(
                 }
             },
             onOpenProperties = { item -> fmVm.openPropertiesDialog(item) },
-            onDownloadItem = { item -> fmVm.requestDownload(item) { fileName -> pullLauncher.launch(fileName) } },
+            onDownloadItem = { item ->
+                if (item.isDirectory) {
+                    Toast.makeText(context, context.getString(R.string.file_manager_folder_download_unsupported), Toast.LENGTH_SHORT).show()
+                    return@FileManagerActions
+                }
+                if (activeDeviceId == null || client == null || activeConn == null) return@FileManagerActions
+                val handle = AdbFileTransferTargetHandle(activeDeviceId, activeConn.label, client)
+                if (opsVm.setPendingDownload(handle, item)) {
+                    pullLauncher.launch(item.name)
+                }
+            },
             onOpenRenameDialog = { item -> fmVm.openRenameDialog(item) },
             onOpenDeleteDialog = { item -> fmVm.openDeleteDialog(item) }
         )
@@ -240,6 +328,27 @@ internal fun FileManagerContent(
 
             if (state.isLoading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+
+            state.activeTransfer?.let { transfer ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "${transfer.fileName} (${transfer.deviceLabel})",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { transfer.progress },
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                }
             }
 
             if (state.errorMessage != null) {

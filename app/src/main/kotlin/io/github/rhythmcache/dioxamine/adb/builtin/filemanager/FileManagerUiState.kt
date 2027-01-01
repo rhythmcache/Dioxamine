@@ -12,6 +12,7 @@ enum class ActiveFileDialog {
 
 @Immutable
 data class FileManagerUiState(
+    val activeDeviceId: String? = null,
     val currentPath: String = "/sdcard",
     val fileList: List<RemoteFileItem> = emptyList(),
     val isLoading: Boolean = false,
@@ -22,7 +23,8 @@ data class FileManagerUiState(
     val selectedItem: RemoteFileItem? = null,
     val activeDialog: ActiveFileDialog = ActiveFileDialog.NONE,
     val dialogInputValue: String = "",
-    val isOperating: Boolean = false
+    val isOperating: Boolean = false,
+    val activeTransfer: FileTransferProgress? = null
 ) {
     val filteredList: List<RemoteFileItem>
         get() = if (searchQuery.isEmpty()) {
