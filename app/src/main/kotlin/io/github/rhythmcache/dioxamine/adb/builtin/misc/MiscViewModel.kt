@@ -1,6 +1,6 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.misc
 
-import android.content.Context
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.rhythmcache.adb.AdbClient
@@ -37,7 +37,6 @@ class AdbMiscDeviceClient(val client: AdbClient) : MiscDeviceClient {
 }
 
 class MiscViewModel(
-    private val appContext: Context? = null,
     initialClient: MiscDeviceClient? = null,
     initialSupportsShellV2: Boolean = true,
     private val scopeOverride: CoroutineScope? = null,
@@ -123,7 +122,7 @@ class MiscViewModel(
                 }
             } else {
                 setRunning("kill_app", false)
-                setOutput("kill_app", TileOutput(appContext?.getString(R.string.adb_misc_no_foreground_app) ?: "No foreground app detected", isError = true))
+                setOutput("kill_app", TileOutput(MiscText.Resource(R.string.adb_misc_no_foreground_app), isError = true))
             }
         }
     }
@@ -143,7 +142,7 @@ class MiscViewModel(
             if (pkg != null) {
                 _uiState.update { it.copy(pendingClearPackage = pkg) }
             } else {
-                setOutput("clear_app", TileOutput(appContext?.getString(R.string.adb_misc_no_foreground_app) ?: "No foreground app detected", isError = true))
+                setOutput("clear_app", TileOutput(MiscText.Resource(R.string.adb_misc_no_foreground_app), isError = true))
             }
         }
     }
@@ -161,7 +160,7 @@ class MiscViewModel(
             id = "auto_rotate",
             table = "system",
             key = "accelerometer_rotation",
-            label = appContext?.getString(R.string.adb_misc_auto_rotate_title) ?: "Auto-rotate",
+            labelRes = R.string.adb_misc_auto_rotate_title,
         )
     }
 
@@ -170,7 +169,7 @@ class MiscViewModel(
             id = "show_touches",
             table = "system",
             key = "show_touches",
-            label = appContext?.getString(R.string.adb_misc_show_touches_title) ?: "Show touches",
+            labelRes = R.string.adb_misc_show_touches_title,
         )
     }
 
@@ -179,7 +178,7 @@ class MiscViewModel(
             id = "pointer_location",
             table = "system",
             key = "pointer_location",
-            label = appContext?.getString(R.string.adb_misc_pointer_location_title) ?: "Pointer location",
+            labelRes = R.string.adb_misc_pointer_location_title,
         )
     }
 
@@ -386,23 +385,23 @@ class MiscViewModel(
             val result = client.executeShellResult(command, useShellV2)
             currentCoroutineContext().ensureActive()
             val isError = !result.isSuccess
-            val displayText = if (!isError && customOutputSuccess != null) {
-                customOutputSuccess(result.output)
-            } else {
-                result.output.ifBlank { appContext?.getString(R.string.adb_misc_executed_success) ?: "Executed successfully" }
+            val message = when {
+                !isError && customOutputSuccess != null -> MiscText.Raw(customOutputSuccess(result.output))
+                result.output.isNotBlank() -> MiscText.Raw(result.output)
+                else -> MiscText.Resource(R.string.adb_misc_executed_success)
             }
-            setOutput(id, TileOutput(displayText, isError))
+            setOutput(id, TileOutput(message, isError))
             setRunning(id, false)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             currentCoroutineContext().ensureActive()
-            setOutput(id, TileOutput("Error: ${e.message}", isError = true))
+            setOutput(id, TileOutput(MiscText.Raw("Error: ${e.message}"), isError = true))
             setRunning(id, false)
         }
     }
 
-    private fun toggleSetting(id: String, table: String, key: String, label: String) {
+    private fun toggleSetting(id: String, table: String, key: String, @StringRes labelRes: Int) {
         val client = activeClient ?: return
         val useShellV2 = supportsShellV2
         setRunning(id, true)
@@ -415,22 +414,16 @@ class MiscViewModel(
                 val setResult = client.executeShellResult("settings put $table $key $nextVal", useShellV2)
                 currentCoroutineContext().ensureActive()
                 if (setResult.isSuccess) {
-                    val stateText = if (nextVal == "1") {
-                        appContext?.getString(R.string.adb_misc_state_enabled) ?: "Enabled"
-                    } else {
-                        appContext?.getString(R.string.adb_misc_state_disabled) ?: "Disabled"
-                    }
-                    setOutput(id, TileOutput("$label: $stateText", isError = false))
+                    setOutput(id, TileOutput(MiscText.ToggleSuccess(labelRes, nextVal == "1"), isError = false))
                 } else {
-                    val err = setResult.output.ifBlank { "Failed to update $label" }
-                    setOutput(id, TileOutput("Error: $err", isError = true))
+                    setOutput(id, TileOutput(MiscText.ToggleFailure(labelRes, setResult.output), isError = true))
                 }
                 setRunning(id, false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
-                setOutput(id, TileOutput("Error: ${e.message}", isError = true))
+                setOutput(id, TileOutput(MiscText.Raw("Error: ${e.message}"), isError = true))
                 setRunning(id, false)
             }
         }

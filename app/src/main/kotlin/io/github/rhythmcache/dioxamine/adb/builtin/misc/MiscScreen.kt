@@ -86,7 +86,6 @@ private fun MiscRoute(
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
                 return MiscViewModel(
-                    appContext = context.applicationContext,
                     initialClient = miscClient,
                     initialSupportsShellV2 = supportsShellV2,
                 ) as T
@@ -986,7 +985,7 @@ private fun MiscActionCard(
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = res.text,
+                                        text = res.message.resolve(),
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             fontFamily = FontFamily.Monospace,
                                             fontSize = 11.5.sp
@@ -1013,5 +1012,23 @@ private fun MiscActionCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MiscText.resolve(): String = when (this) {
+    is MiscText.Raw -> text
+    is MiscText.Resource -> stringResource(resId)
+    is MiscText.ToggleSuccess -> {
+        val label = stringResource(labelRes)
+        val stateText = stringResource(
+            if (enabled) R.string.adb_misc_state_enabled else R.string.adb_misc_state_disabled
+        )
+        "$label: $stateText"
+    }
+    is MiscText.ToggleFailure -> {
+        val label = stringResource(labelRes)
+        val err = detail.ifBlank { "Failed to update $label" }
+        "Error: $err"
     }
 }

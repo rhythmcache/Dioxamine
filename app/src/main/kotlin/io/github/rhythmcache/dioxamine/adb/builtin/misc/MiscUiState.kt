@@ -4,8 +4,16 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 
 @Immutable
+sealed interface MiscText {
+    data class Raw(val text: String) : MiscText
+    data class Resource(@StringRes val resId: Int) : MiscText
+    data class ToggleSuccess(@StringRes val labelRes: Int, val enabled: Boolean) : MiscText
+    data class ToggleFailure(@StringRes val labelRes: Int, val detail: String) : MiscText
+}
+
+@Immutable
 data class TileOutput(
-    val text: String,
+    val message: MiscText,
     val isError: Boolean = false
 )
 
