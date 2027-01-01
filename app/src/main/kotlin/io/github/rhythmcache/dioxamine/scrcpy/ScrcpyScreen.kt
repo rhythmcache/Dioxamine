@@ -310,13 +310,24 @@ private fun ScrcpyScreenBody(
             ) {
                 if (isMirroring) {
                     if (config.videoEnabled) {
-                        ScrcpyVideoPlayer(
-                            modifier = Modifier.fillMaxSize(),
-                            session = activeSession,
-                            videoWidth = videoWidth,
-                            videoHeight = videoHeight,
-                            isFullScreen = isFullScreen,
-                            showFloatingNav = scrcpyVm.showFloatingNav && config.videoSource != "camera",
+                        val playerActions = ScrcpyPlayerActions(
+                            onEnsureUhidDevices = { activeSession?.ensureUhidDevices() },
+                            onImeValueChange = { newBuffer, sentinel ->
+                                activeSession?.let {
+                                    VirtualKeyboardHelper.handleImeValueChange(newBuffer, sentinel, it)
+                                } ?: TextFieldValue(sentinel, selection = TextRange(sentinel.length))
+                            },
+                            onSendKeyStroke = { key -> activeSession?.sendKeyStroke(key) },
+                            touchpadActions = remember(activeSession) {
+                                ScrcpyTouchpadActions(
+                                    onEnsureUhidDevices = { activeSession?.ensureUhidDevices() },
+                                    onSetMouseButtonState = { mask -> activeSession?.setMouseButtonState(mask) },
+                                    onMouseMove = { dx, dy -> activeSession?.sendMouseMove(dx, dy) },
+                                    onMouseClick = { btn -> activeSession?.clickMouseButton(btn) },
+                                    onMouseScroll = { wheel, pan -> activeSession?.sendMouseScroll(wheel, pan) },
+                                    onSendKeyStroke = { key -> activeSession?.sendKeyStroke(key) }
+                                )
+                            },
                             onToggleFloatingNav = {
                                 if (config.videoSource != "camera") {
                                     val next = !scrcpyVm.showFloatingNav
@@ -326,7 +337,6 @@ private fun ScrcpyScreenBody(
                                     screenVm.saveConfigIfRemembered(context.applicationContext, deviceKey, updated)
                                 }
                             },
-                            showTouchpadOverlay = scrcpyVm.showTouchpadOverlay && config.videoSource != "camera",
                             onToggleTouchpadOverlay = {
                                 if (config.videoSource != "camera") {
                                     val next = !scrcpyVm.showTouchpadOverlay
@@ -337,7 +347,6 @@ private fun ScrcpyScreenBody(
                                     screenVm.saveConfigIfRemembered(context.applicationContext, deviceKey, updated)
                                 }
                             },
-                            showKeyboard = scrcpyVm.showKeyboard && config.videoSource != "camera",
                             onToggleKeyboard = { next ->
                                 if (config.videoSource != "camera") {
                                     scrcpyVm.showKeyboard = next
@@ -347,11 +356,6 @@ private fun ScrcpyScreenBody(
                                     screenVm.saveConfigIfRemembered(context.applicationContext, deviceKey, updated)
                                 }
                             },
-                            bindVolumeKeys = config.bindVolumeKeys,
-                            videoSourceIsCamera = config.videoSource == "camera",
-                            torchOn = torchOn,
-                            isRecording = isRecording,
-                            canRecord = canRecord,
                             onToggleRecord = { toggleRecording() },
                             onToggleTorch = {
                                 scrcpyVm.torchOn = !torchOn
@@ -394,6 +398,22 @@ private fun ScrcpyScreenBody(
                             onSurfaceDestroyed = {
                                 activeSession?.detachSurface()
                             }
+                        )
+                        ScrcpyVideoPlayer(
+                            modifier = Modifier.fillMaxSize(),
+                            touchpadResetKey = activeSession,
+                            videoWidth = videoWidth,
+                            videoHeight = videoHeight,
+                            isFullScreen = isFullScreen,
+                            showFloatingNav = scrcpyVm.showFloatingNav && config.videoSource != "camera",
+                            showTouchpadOverlay = scrcpyVm.showTouchpadOverlay && config.videoSource != "camera",
+                            showKeyboard = scrcpyVm.showKeyboard && config.videoSource != "camera",
+                            bindVolumeKeys = config.bindVolumeKeys,
+                            videoSourceIsCamera = config.videoSource == "camera",
+                            torchOn = torchOn,
+                            isRecording = isRecording,
+                            canRecord = canRecord,
+                            actions = playerActions
                         )
                     } else {
                         ScrcpyAudioOnlyPlayer(

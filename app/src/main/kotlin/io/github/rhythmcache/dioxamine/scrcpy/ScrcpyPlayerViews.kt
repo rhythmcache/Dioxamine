@@ -74,7 +74,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.builtin.touchpad.HidKeyCodes
-import io.github.rhythmcache.dioxamine.adb.builtin.touchpad.VirtualKeyboardHelper
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -153,39 +152,28 @@ private fun FloatingVerticalNavBar(
 @Composable
 internal fun ScrcpyVideoPlayer(
     modifier: Modifier,
-    session: ScrcpySession? = null,
+    touchpadResetKey: Any? = null,
     videoWidth: Int?,
     videoHeight: Int?,
     isFullScreen: Boolean,
     showFloatingNav: Boolean,
-    onToggleFloatingNav: () -> Unit = {},
     showTouchpadOverlay: Boolean = false,
-    onToggleTouchpadOverlay: () -> Unit = {},
     showKeyboard: Boolean = false,
-    onToggleKeyboard: (Boolean) -> Unit = {},
     bindVolumeKeys: Boolean,
     videoSourceIsCamera: Boolean,
     torchOn: Boolean,
     isRecording: Boolean,
     canRecord: Boolean,
-    onToggleRecord: () -> Unit,
-    onToggleTorch: () -> Unit,
-    onToggleFullScreen: () -> Unit,
-    onRotateDevice: () -> Unit,
-    onPasteClipboard: (() -> Unit)? = null,
-    onStop: () -> Unit,
-    onNavBack: () -> Unit,
-    onNavHome: () -> Unit,
-    onNavRecents: () -> Unit,
-    onKeyEvent: (action: Int, keyCode: Int) -> Unit,
-    onTouchEvent: (action: Int, pointerId: Long, x: Float, y: Float, vw: Int, vh: Int) -> Unit,
-    onSurfaceCreated: (SurfaceHolder) -> Unit,
-    onSurfaceDestroyed: () -> Unit = {}
+    actions: ScrcpyPlayerActions
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     var surfaceViewRef by remember { mutableStateOf<SurfaceView?>(null) }
     val flashAlpha = remember { Animatable(0f) }
+
+    val currentActions by rememberUpdatedState(actions)
+    val currentBindVolumeKeys by rememberUpdatedState(bindVolumeKeys)
+    val currentVideoSourceIsCamera by rememberUpdatedState(videoSourceIsCamera)
 
     fun captureScreenshot() {
         val sv = surfaceViewRef ?: return
@@ -260,7 +248,7 @@ internal fun ScrcpyVideoPlayer(
 
     LaunchedEffect(showTouchpadOverlay, videoSourceIsCamera) {
         if (showTouchpadOverlay && !videoSourceIsCamera) {
-            session?.ensureUhidDevices()
+            currentActions.onEnsureUhidDevices()
         } else {
             overlayRectInRoot = Rect.Zero
         }
@@ -273,14 +261,14 @@ internal fun ScrcpyVideoPlayer(
         } else if (imeWasVisible) {
             imeWasVisible = false
             if (showKeyboard) {
-                onToggleKeyboard(false)
+                currentActions.onToggleKeyboard(false)
             }
         }
     }
 
     LaunchedEffect(showKeyboard, videoSourceIsCamera) {
         if (showKeyboard && !videoSourceIsCamera) {
-            session?.ensureUhidDevices()
+            currentActions.onEnsureUhidDevices()
             runCatching { keyboardFocusRequester.requestFocus() }
             keyboardController?.show()
         } else {
@@ -310,7 +298,7 @@ internal fun ScrcpyVideoPlayer(
                             else -> -1
                         }
                         if (action != -1) {
-                            onKeyEvent(action, keyCode)
+                            currentActions.onKeyEvent(action, keyCode)
                         }
                         return@onPreviewKeyEvent true
                     }
@@ -323,9 +311,7 @@ internal fun ScrcpyVideoPlayer(
         BasicTextField(
             value = imeBuffer,
             onValueChange = { newBuffer ->
-                imeBuffer = session?.let {
-                    VirtualKeyboardHelper.handleImeValueChange(newBuffer, "  ", it)
-                } ?: TextFieldValue("  ", selection = TextRange(2))
+                imeBuffer = currentActions.onImeValueChange(newBuffer, "  ")
             },
             modifier = Modifier
                 .size(1.dp)
@@ -335,35 +321,35 @@ internal fun ScrcpyVideoPlayer(
                     if (event.type == KeyEventType.KeyDown) {
                         when (event.key) {
                             Key.Enter, Key.NumPadEnter -> {
-                                session?.sendKeyStroke(HidKeyCodes.KEY_ENTER)
+                                currentActions.onSendKeyStroke(HidKeyCodes.KEY_ENTER)
                                 true
                             }
                             Key.Tab -> {
-                                session?.sendKeyStroke(HidKeyCodes.KEY_TAB)
+                                currentActions.onSendKeyStroke(HidKeyCodes.KEY_TAB)
                                 true
                             }
                             Key.Escape -> {
-                                session?.sendKeyStroke(HidKeyCodes.KEY_ESC)
+                                currentActions.onSendKeyStroke(HidKeyCodes.KEY_ESC)
                                 true
                             }
                             Key.DirectionLeft -> {
-                                session?.sendKeyStroke(HidKeyCodes.KEY_LEFT)
+                                currentActions.onSendKeyStroke(HidKeyCodes.KEY_LEFT)
                                 true
                             }
                             Key.DirectionRight -> {
-                                session?.sendKeyStroke(HidKeyCodes.KEY_RIGHT)
+                                currentActions.onSendKeyStroke(HidKeyCodes.KEY_RIGHT)
                                 true
                             }
                             Key.DirectionUp -> {
-                                session?.sendKeyStroke(HidKeyCodes.KEY_UP)
+                                currentActions.onSendKeyStroke(HidKeyCodes.KEY_UP)
                                 true
                             }
                             Key.DirectionDown -> {
-                                session?.sendKeyStroke(HidKeyCodes.KEY_DOWN)
+                                currentActions.onSendKeyStroke(HidKeyCodes.KEY_DOWN)
                                 true
                             }
                             Key.Delete -> {
-                                session?.sendKeyStroke(HidKeyCodes.KEY_DELETE)
+                                currentActions.onSendKeyStroke(HidKeyCodes.KEY_DELETE)
                                 true
                             }
                             else -> false
@@ -402,7 +388,7 @@ internal fun ScrcpyVideoPlayer(
                         requestFocus()
                     }
                     setOnKeyListener { _, keyCode, event ->
-                        if (bindVolumeKeys && !videoSourceIsCamera && (keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+                        if (currentBindVolumeKeys && !currentVideoSourceIsCamera && (keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
                                                keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
                                                keyCode == KeyEvent.KEYCODE_VOLUME_MUTE)) {
                             val action = when (event.action) {
@@ -411,7 +397,7 @@ internal fun ScrcpyVideoPlayer(
                                 else -> -1
                             }
                             if (action != -1) {
-                                onKeyEvent(action, keyCode)
+                                currentActions.onKeyEvent(action, keyCode)
                             }
                             true
                         } else {
@@ -421,12 +407,12 @@ internal fun ScrcpyVideoPlayer(
                     holder.addCallback(object : SurfaceHolder.Callback {
                         override fun surfaceCreated(holder: SurfaceHolder) {
                             surfaceViewRef = this@apply
-                            onSurfaceCreated(holder)
+                            currentActions.onSurfaceCreated(holder)
                         }
                         override fun surfaceChanged(h: SurfaceHolder, f: Int, w: Int, height: Int) {}
                         override fun surfaceDestroyed(h: SurfaceHolder) {
                             surfaceViewRef = null
-                            onSurfaceDestroyed()
+                            currentActions.onSurfaceDestroyed()
                         }
                     })
                 }
@@ -470,20 +456,20 @@ internal fun ScrcpyVideoPlayer(
                     when (event.actionMasked) {
                         MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                             val idx = event.actionIndex
-                            onTouchEvent(0, event.getPointerId(idx).toLong(), event.getX(idx), event.getY(idx), playerWidth, playerHeight)
+                            currentActions.onTouchEvent(0, event.getPointerId(idx).toLong(), event.getX(idx), event.getY(idx), playerWidth, playerHeight)
                         }
                         MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                             val idx = event.actionIndex
-                            onTouchEvent(1, event.getPointerId(idx).toLong(), event.getX(idx), event.getY(idx), playerWidth, playerHeight)
+                            currentActions.onTouchEvent(1, event.getPointerId(idx).toLong(), event.getX(idx), event.getY(idx), playerWidth, playerHeight)
                         }
                         MotionEvent.ACTION_MOVE -> {
                             for (i in 0 until event.pointerCount) {
-                                onTouchEvent(2, event.getPointerId(i).toLong(), event.getX(i), event.getY(i), playerWidth, playerHeight)
+                                currentActions.onTouchEvent(2, event.getPointerId(i).toLong(), event.getX(i), event.getY(i), playerWidth, playerHeight)
                             }
                         }
                         MotionEvent.ACTION_CANCEL -> {
                             for (i in 0 until event.pointerCount) {
-                                onTouchEvent(1, event.getPointerId(i).toLong(), event.getX(i), event.getY(i), playerWidth, playerHeight)
+                                currentActions.onTouchEvent(1, event.getPointerId(i).toLong(), event.getX(i), event.getY(i), playerWidth, playerHeight)
                             }
                         }
                     }
@@ -560,7 +546,7 @@ internal fun ScrcpyVideoPlayer(
             ) {
                 if (canRecord) {
                     IconButton(
-                        onClick = onToggleRecord,
+                        onClick = { currentActions.onToggleRecord() },
                         colors = IconButtonDefaults.iconButtonColors(
                             containerColor = if (isRecording) Color.Red.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.6f)
                         )
@@ -584,7 +570,7 @@ internal fun ScrcpyVideoPlayer(
                 }
                 if (videoSourceIsCamera) {
                     IconButton(
-                        onClick = onToggleTorch,
+                        onClick = { currentActions.onToggleTorch() },
                         colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.6f))
                     ) {
                         Icon(
@@ -596,7 +582,7 @@ internal fun ScrcpyVideoPlayer(
                 }
                 if (!videoSourceIsCamera) {
                     IconButton(
-                        onClick = onRotateDevice,
+                        onClick = { currentActions.onRotateDevice() },
                         colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.6f))
                     ) {
                         Icon(
@@ -605,9 +591,9 @@ internal fun ScrcpyVideoPlayer(
                             tint = Color.White
                         )
                     }
-                    if (onPasteClipboard != null) {
+                    if (actions.onPasteClipboard != null) {
                         IconButton(
-                            onClick = onPasteClipboard,
+                            onClick = { actions.onPasteClipboard.invoke() },
                             colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.6f))
                         ) {
                             Icon(
@@ -618,7 +604,7 @@ internal fun ScrcpyVideoPlayer(
                         }
                     }
                     IconButton(
-                        onClick = onToggleFloatingNav,
+                        onClick = { currentActions.onToggleFloatingNav() },
                         colors = IconButtonDefaults.iconButtonColors(
                             containerColor = if (showFloatingNav) {
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
@@ -634,7 +620,7 @@ internal fun ScrcpyVideoPlayer(
                         )
                     }
                     IconButton(
-                        onClick = onToggleTouchpadOverlay,
+                        onClick = { currentActions.onToggleTouchpadOverlay() },
                         colors = IconButtonDefaults.iconButtonColors(
                             containerColor = if (showTouchpadOverlay) {
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
@@ -651,7 +637,7 @@ internal fun ScrcpyVideoPlayer(
                     }
                     IconButton(
                         onClick = {
-                            onToggleKeyboard(!showKeyboard)
+                            currentActions.onToggleKeyboard(!showKeyboard)
                         },
                         colors = IconButtonDefaults.iconButtonColors(
                             containerColor = if (showKeyboard || isImeVisible) {
@@ -669,7 +655,7 @@ internal fun ScrcpyVideoPlayer(
                     }
                 }
                 IconButton(
-                    onClick = onToggleFullScreen,
+                    onClick = { currentActions.onToggleFullScreen() },
                     colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.6f))
                 ) {
                     Icon(
@@ -679,7 +665,7 @@ internal fun ScrcpyVideoPlayer(
                     )
                 }
                 IconButton(
-                    onClick = onStop,
+                    onClick = { currentActions.onStop() },
                     colors = IconButtonDefaults.iconButtonColors(containerColor = Color.Black.copy(alpha = 0.6f))
                 ) {
                     Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_stop_mirroring), tint = Color.White)
@@ -907,9 +893,9 @@ internal fun ScrcpyVideoPlayer(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(16.dp),
-                onNavBack = onNavBack,
-                onNavHome = onNavHome,
-                onNavRecents = onNavRecents
+                onNavBack = { currentActions.onNavBack() },
+                onNavHome = { currentActions.onNavHome() },
+                onNavRecents = { currentActions.onNavRecents() }
             )
         }
 
@@ -979,21 +965,11 @@ internal fun ScrcpyVideoPlayer(
                             .size(with(density) { winW.toDp() }, with(density) { winH.toDp() })
                             .onGloballyPositioned { overlayRectInRoot = it.boundsInRoot() }
                     ) {
-                        val touchpadActions = remember(session) {
-                            ScrcpyTouchpadActions(
-                                onEnsureUhidDevices = { session?.ensureUhidDevices() },
-                                onSetMouseButtonState = { mask -> session?.setMouseButtonState(mask) },
-                                onMouseMove = { dx, dy -> session?.sendMouseMove(dx, dy) },
-                                onMouseClick = { btn -> session?.clickMouseButton(btn) },
-                                onMouseScroll = { wheel, pan -> session?.sendMouseScroll(wheel, pan) },
-                                onSendKeyStroke = { key -> session?.sendKeyStroke(key) }
-                            )
-                        }
                         ScrcpyTouchpadOverlay(
-                            resetKey = session,
-                            actions = touchpadActions,
+                            resetKey = touchpadResetKey,
+                            actions = actions.touchpadActions,
                             onClose = {
-                                if (showTouchpadOverlay) onToggleTouchpadOverlay()
+                                if (showTouchpadOverlay) currentActions.onToggleTouchpadOverlay()
                                 overlayRectInRoot = Rect.Zero
                             },
                             isFullScreen = isFullScreen,
