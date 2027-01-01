@@ -447,6 +447,7 @@
     <string name="file_manager_uploading">%1$s अपलोड हो रहा है (%2$s)</string>
     <string name="file_manager_downloading">%1$s डाउनलोड हो रहा है (%2$s)</string>
     <string name="file_manager_transfer_in_progress">एक अन्य फ़ाइल स्थानांतरण पहले से चल रहा है</string>
+    <string name="file_manager_transfer_device_changed">स्थानांतरण रद्द: सक्रिय डिवाइस बदल गया</string>
     <string name="file_manager_daemon_connect_failed">dxls सॉकेट सर्वर से कनेक्ट करने में विफल</string>
     <string name="file_manager_read_denied">अनुमति अस्वीकृत: निर्देशिका पढ़ने योग्य नहीं है</string>
     <string name="file_manager_list_failed">निर्देशिका सूचीबद्ध करने में विफल</string>

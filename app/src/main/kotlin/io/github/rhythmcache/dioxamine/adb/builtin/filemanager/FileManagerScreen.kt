@@ -99,7 +99,8 @@ private fun FileManagerRoute(
     val uiState = remember(rawUiState, activeDeviceId, activeTransfer) {
         val transfer = activeTransfer
         val updatedList = if (transfer != null && transfer.deviceId == activeDeviceId) {
-            rawUiState.fileList.map { item ->
+            val exists = rawUiState.fileList.any { it.path == transfer.remotePath }
+            val mapped = rawUiState.fileList.map { item ->
                 if (item.path == transfer.remotePath) {
                     when (transfer.kind) {
                         FileTransferKind.UPLOAD -> item.copy(isUploading = true, uploadProgress = transfer.progress)
@@ -108,6 +109,18 @@ private fun FileManagerRoute(
                 } else {
                     item
                 }
+            }
+            if (!exists && transfer.kind == FileTransferKind.UPLOAD && transfer.remoteDir == rawUiState.currentPath) {
+                mapped + RemoteFileItem(
+                    name = transfer.fileName,
+                    path = transfer.remotePath,
+                    isDirectory = false,
+                    isPendingUpload = true,
+                    isUploading = true,
+                    uploadProgress = transfer.progress
+                )
+            } else {
+                mapped
             }
         } else {
             rawUiState.fileList
@@ -148,28 +161,48 @@ private fun FileManagerRoute(
 
     LaunchedEffect(transferEvent, activeDeviceId) {
         val event = transferEvent ?: return@LaunchedEffect
-        val message = when (event) {
-            is FileTransferEvent.UploadSucceeded -> {
+        when (event) {
+            is FileTransferEvent.UploadFinished -> {
                 if (event.deviceId == activeDeviceId && fmVm.uiState.value.currentPath == event.remoteDir) {
                     fmVm.loadDirectory(event.remoteDir, context.applicationContext)
                 }
-                "${context.getString(R.string.file_manager_upload_success, event.fileName)} (${event.deviceLabel})"
-            }
-            is FileTransferEvent.UploadFailed -> {
-                "${context.getString(R.string.file_manager_upload_failed, event.fileName, event.error)} (${event.deviceLabel})"
+                for ((fileName, error) in event.failures) {
+                    Toast.makeText(
+                        context,
+                        "${context.getString(R.string.file_manager_upload_failed, fileName, error)} (${event.deviceLabel})",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                if (event.failures.isEmpty() && event.lastSucceededName != null) {
+                    Toast.makeText(
+                        context,
+                        "${context.getString(R.string.file_manager_upload_success, event.lastSucceededName)} (${event.deviceLabel})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
             is FileTransferEvent.DownloadSucceeded -> {
-                "${context.getString(R.string.file_manager_download_success, event.fileName)} (${event.deviceLabel})"
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.file_manager_download_success, event.fileName)} (${event.deviceLabel})",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
             is FileTransferEvent.DownloadFailed -> {
-                "${context.getString(R.string.file_manager_download_failed, event.error)} (${event.deviceLabel})"
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.file_manager_download_failed, event.error)} (${event.deviceLabel})",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            is FileTransferEvent.TransferCancelledDeviceChanged -> {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.file_manager_transfer_device_changed),
+                    Toast.LENGTH_LONG
+                ).show()
             }
         }
-        Toast.makeText(
-            context,
-            message,
-            if (event is FileTransferEvent.UploadFailed || event is FileTransferEvent.DownloadFailed) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
-        ).show()
         opsVm.consumeEvent(event.id)
     }
 
