@@ -29,34 +29,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.adb.builtin.AdbActionTile
-import io.github.rhythmcache.dioxamine.core.executeShell
-import io.github.rhythmcache.dioxamine.core.executeShellResult
-import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-
-data class TileOutput(
-    val text: String,
-    val isError: Boolean = false
-)
-
-enum class MiscDialogType {
-    NONE,
-    ORIENTATION,
-    DENSITY,
-    RESOLUTION,
-    STAY_AWAKE,
-    DEMO_MODE,
-    ANIMATION_SCALE,
-    BATTERY,
-    OPEN_URL
-}
-
-private fun escapeShellArg(arg: String): String = shellQuote(arg)
 
 @Composable
 fun MiscTile(
@@ -72,138 +54,113 @@ fun MiscTile(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MiscScreen(
     vm: AdbViewModel,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val client = vm.activeClient()
     val activeConn = vm.devices[vm.activeDeviceId]
     val supportsShellV2 = activeConn?.supportsShellV2 ?: true
+    val owner = rememberViewModelStoreOwner()
 
-    // Outputs for each tile (keyed by action identifier)
-    val outputs = remember { mutableStateMapOf<String, TileOutput>() }
-    val runningActions = remember { mutableStateMapOf<String, Boolean>() }
+    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+        MiscRoute(
+            client = client,
+            supportsShellV2 = supportsShellV2,
+            onBack = onBack,
+        )
+    }
+}
 
-    // Active Dialog state
-    var activeDialog by remember { mutableStateOf(MiscDialogType.NONE) }
-    var pendingClearPackage by remember { mutableStateOf<String?>(null) }
-
-    // Dialog input states
-    var inputDensity by remember { mutableStateOf("") }
-    var currentDensityInfo by remember { mutableStateOf("") }
-    var inputResWidth by remember { mutableStateOf("") }
-    var inputResHeight by remember { mutableStateOf("") }
-    var currentResInfo by remember { mutableStateOf("") }
-    var inputUrl by remember { mutableStateOf("") }
-
-    fun executeAction(
-        id: String,
-        command: String,
-        customOutputSuccess: ((String) -> String)? = null
-    ) {
-        val targetClient = client
-        if (targetClient == null) {
-            Toast.makeText(context, context.getString(R.string.adb_misc_not_connected), Toast.LENGTH_SHORT).show()
-            return
+@Composable
+private fun MiscRoute(
+    client: AdbClient?,
+    supportsShellV2: Boolean,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val miscVm: MiscViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return MiscViewModel(
+                    appContext = context.applicationContext,
+                    initialClient = client,
+                    initialSupportsShellV2 = supportsShellV2,
+                ) as T
+            }
         }
-        runningActions[id] = true
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                val result = targetClient.executeShellResult(command, supportsShellV2)
-                val isError = !result.isSuccess
-                val displayText = if (!isError && customOutputSuccess != null) {
-                    customOutputSuccess(result.output)
-                } else {
-                    result.output.ifBlank { context.getString(R.string.adb_misc_executed_success) }
-                }
-                withContext(Dispatchers.Main) {
-                    outputs[id] = TileOutput(displayText, isError)
-                    runningActions[id] = false
-                }
-            }.onFailure { e ->
-                withContext(Dispatchers.Main) {
-                    outputs[id] = TileOutput("Error: ${e.message}", isError = true)
-                    runningActions[id] = false
+    )
+    val state by miscVm.uiState.collectAsState(context = Dispatchers.Main.immediate)
+
+    LaunchedEffect(client, supportsShellV2) {
+        miscVm.updateConnection(client, supportsShellV2)
+    }
+
+    LaunchedEffect(miscVm) {
+        miscVm.events.collect { event ->
+            when (event) {
+                is MiscUiEvent.ShowToast -> {
+                    Toast.makeText(
+                        context,
+                        context.getString(event.messageRes),
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
     }
 
-    fun detectForegroundPackage(onResult: (String?) -> Unit) {
-        val targetClient = client ?: return
-        scope.launch(Dispatchers.IO) {
-            // 1. Try dumpsys activity activities (standard on modern Android)
-            var dump = runCatching {
-                targetClient.executeShell(
-                    "dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity'",
-                    supportsShellV2
-                )
-            }.getOrDefault("")
-
-            // 2. Fallback to dumpsys window
-            if (dump.isBlank()) {
-                dump = runCatching {
-                    targetClient.executeShell(
-                        "dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'",
-                        supportsShellV2
-                    )
-                }.getOrDefault("")
-            }
-
-            // Extract package name (e.g. u0 com.example.app/...)
-            val regex = Regex("""(?:\s|u0\s+|/)([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)/""")
-            var pkg = regex.find(dump)?.groups?.get(1)?.value
-
-            if (pkg == null) {
-                val fallbackRegex = Regex("""([a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+)+)""")
-                pkg = fallbackRegex.findAll(dump)
-                    .map { it.value }
-                    .firstOrNull { it != "android" && !it.startsWith("com.android.server") && it.contains('.') }
-            }
-
-            withContext(Dispatchers.Main) {
-                onResult(pkg)
-            }
-        }
+    val actions = remember(miscVm, onBack) {
+        MiscActions(
+            onBack = onBack,
+            onDismissOutput = miscVm::dismissOutput,
+            onKillForegroundApp = miscVm::killForegroundApp,
+            onRequestClearForegroundApp = miscVm::requestClearForegroundApp,
+            onDismissClearPackage = miscVm::dismissClearPackage,
+            onConfirmClearPackage = miscVm::confirmClearPackage,
+            onOpenDialog = miscVm::openDialog,
+            onDismissDialog = miscVm::dismissDialog,
+            onToggleAutoRotate = miscVm::toggleAutoRotate,
+            onExpandNotifications = miscVm::expandNotifications,
+            onExpandQuickSettings = miscVm::expandQuickSettings,
+            onCollapseStatusBar = miscVm::collapseStatusBar,
+            onToggleShowTouches = miscVm::toggleShowTouches,
+            onTogglePointerLocation = miscVm::togglePointerLocation,
+            onSelectOrientation = miscVm::selectOrientation,
+            onDensityInputChange = miscVm::onDensityInputChange,
+            onApplyDensity = miscVm::applyDensity,
+            onResetDensity = miscVm::resetDensity,
+            onResWidthChange = miscVm::onResWidthChange,
+            onResHeightChange = miscVm::onResHeightChange,
+            onApplyResolution = miscVm::applyResolution,
+            onResetResolution = miscVm::resetResolution,
+            onSetStayAwake = miscVm::setStayAwake,
+            onSetDemoMode = miscVm::setDemoMode,
+            onSetAnimationScale = miscVm::setAnimationScale,
+            onSetBatteryLevel = miscVm::setBatteryLevel,
+            onSetBatteryCharging = miscVm::setBatteryCharging,
+            onResetBattery = miscVm::resetBattery,
+            onUrlInputChange = miscVm::onUrlInputChange,
+            onOpenUrl = miscVm::openUrl,
+        )
     }
 
-    fun toggleSetting(id: String, table: String, key: String, label: String) {
-        val targetClient = client ?: return
-        runningActions[id] = true
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                val current = targetClient.executeShellResult("settings get $table $key", supportsShellV2)
-                val currentVal = current.output.trim()
-                val nextVal = if (currentVal == "1") "0" else "1"
-                val setResult = targetClient.executeShellResult("settings put $table $key $nextVal", supportsShellV2)
-                withContext(Dispatchers.Main) {
-                    if (setResult.isSuccess) {
-                        val stateText = if (nextVal == "1") context.getString(R.string.adb_misc_state_enabled) else context.getString(R.string.adb_misc_state_disabled)
-                        outputs[id] = TileOutput("$label: $stateText", isError = false)
-                    } else {
-                        val err = setResult.output.ifBlank { "Failed to update $label" }
-                        outputs[id] = TileOutput("Error: $err", isError = true)
-                    }
-                    runningActions[id] = false
-                }
-            }.onFailure { e ->
-                withContext(Dispatchers.Main) {
-                    outputs[id] = TileOutput("Error: ${e.message}", isError = true)
-                    runningActions[id] = false
-                }
-            }
-        }
-    }
+    MiscContent(state = state, actions = actions)
+}
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MiscContent(
+    state: MiscUiState,
+    actions: MiscActions,
+) {
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text(stringResource(R.string.adb_misc_tile_title)) },
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = actions.onBack) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = stringResource(R.string.btn_back)
@@ -228,49 +185,25 @@ fun MiscScreen(
 
             item {
                 MiscActionCard(
-                    id = "kill_app",
                     title = stringResource(R.string.adb_misc_kill_app_title),
                     description = stringResource(R.string.adb_misc_kill_app_desc),
                     icon = Icons.Filled.Close,
-                    isRunning = runningActions["kill_app"] == true,
-                    output = outputs["kill_app"],
-                    onExecute = {
-                        runningActions["kill_app"] = true
-                        detectForegroundPackage { pkg ->
-                            if (pkg != null) {
-                                executeAction("kill_app", "am force-stop $pkg") {
-                                    "Force stopped package: $pkg"
-                                }
-                            } else {
-                                runningActions["kill_app"] = false
-                                outputs["kill_app"] = TileOutput(context.getString(R.string.adb_misc_no_foreground_app), isError = true)
-                            }
-                        }
-                    },
-                    onDismissOutput = { outputs.remove("kill_app") }
+                    isRunning = "kill_app" in state.runningActions,
+                    output = state.outputs["kill_app"],
+                    onExecute = actions.onKillForegroundApp,
+                    onDismissOutput = { actions.onDismissOutput("kill_app") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "clear_app",
                     title = stringResource(R.string.adb_misc_clear_app_title),
                     description = stringResource(R.string.adb_misc_clear_app_desc),
                     icon = Icons.Filled.CleaningServices,
-                    isRunning = runningActions["clear_app"] == true,
-                    output = outputs["clear_app"],
-                    onExecute = {
-                        runningActions["clear_app"] = true
-                        detectForegroundPackage { pkg ->
-                            runningActions["clear_app"] = false
-                            if (pkg != null) {
-                                pendingClearPackage = pkg
-                            } else {
-                                outputs["clear_app"] = TileOutput(context.getString(R.string.adb_misc_no_foreground_app), isError = true)
-                            }
-                        }
-                    },
-                    onDismissOutput = { outputs.remove("clear_app") }
+                    isRunning = "clear_app" in state.runningActions,
+                    output = state.outputs["clear_app"],
+                    onExecute = actions.onRequestClearForegroundApp,
+                    onDismissOutput = { actions.onDismissOutput("clear_app") }
                 )
             }
 
@@ -284,88 +217,61 @@ fun MiscScreen(
 
             item {
                 MiscActionCard(
-                    id = "orientation",
                     title = stringResource(R.string.adb_misc_orientation_title),
                     description = stringResource(R.string.adb_misc_orientation_desc),
                     icon = Icons.Filled.ScreenRotation,
-                    isRunning = runningActions["orientation"] == true,
-                    output = outputs["orientation"],
-                    onExecute = { activeDialog = MiscDialogType.ORIENTATION },
-                    onDismissOutput = { outputs.remove("orientation") }
+                    isRunning = "orientation" in state.runningActions,
+                    output = state.outputs["orientation"],
+                    onExecute = { actions.onOpenDialog(MiscDialogType.ORIENTATION) },
+                    onDismissOutput = { actions.onDismissOutput("orientation") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "auto_rotate",
                     title = stringResource(R.string.adb_misc_auto_rotate_title),
                     description = stringResource(R.string.adb_misc_auto_rotate_desc),
                     icon = Icons.Filled.Sync,
-                    isRunning = runningActions["auto_rotate"] == true,
-                    output = outputs["auto_rotate"],
-                    onExecute = { toggleSetting("auto_rotate", "system", "accelerometer_rotation", context.getString(R.string.adb_misc_auto_rotate_title)) },
-                    onDismissOutput = { outputs.remove("auto_rotate") }
+                    isRunning = "auto_rotate" in state.runningActions,
+                    output = state.outputs["auto_rotate"],
+                    onExecute = actions.onToggleAutoRotate,
+                    onDismissOutput = { actions.onDismissOutput("auto_rotate") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "density",
                     title = stringResource(R.string.adb_misc_density_title),
                     description = stringResource(R.string.adb_misc_density_desc),
                     icon = Icons.Filled.AspectRatio,
-                    isRunning = runningActions["density"] == true,
-                    output = outputs["density"],
-                    onExecute = {
-                        currentDensityInfo = ""
-                        activeDialog = MiscDialogType.DENSITY
-                        if (client != null) {
-                            scope.launch(Dispatchers.IO) {
-                                val current = client.executeShell("wm density", supportsShellV2)
-                                withContext(Dispatchers.Main) {
-                                    currentDensityInfo = current.trim()
-                                }
-                            }
-                        }
-                    },
-                    onDismissOutput = { outputs.remove("density") }
+                    isRunning = "density" in state.runningActions,
+                    output = state.outputs["density"],
+                    onExecute = { actions.onOpenDialog(MiscDialogType.DENSITY) },
+                    onDismissOutput = { actions.onDismissOutput("density") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "resolution",
                     title = stringResource(R.string.adb_misc_resolution_title),
                     description = stringResource(R.string.adb_misc_resolution_desc),
                     icon = Icons.Filled.FitScreen,
-                    isRunning = runningActions["resolution"] == true,
-                    output = outputs["resolution"],
-                    onExecute = {
-                        currentResInfo = ""
-                        activeDialog = MiscDialogType.RESOLUTION
-                        if (client != null) {
-                            scope.launch(Dispatchers.IO) {
-                                val current = client.executeShell("wm size", supportsShellV2)
-                                withContext(Dispatchers.Main) {
-                                    currentResInfo = current.trim()
-                                }
-                            }
-                        }
-                    },
-                    onDismissOutput = { outputs.remove("resolution") }
+                    isRunning = "resolution" in state.runningActions,
+                    output = state.outputs["resolution"],
+                    onExecute = { actions.onOpenDialog(MiscDialogType.RESOLUTION) },
+                    onDismissOutput = { actions.onDismissOutput("resolution") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "stay_awake",
                     title = stringResource(R.string.adb_misc_stay_awake_title),
                     description = stringResource(R.string.adb_misc_stay_awake_desc),
                     icon = Icons.Filled.Visibility,
-                    isRunning = runningActions["stay_awake"] == true,
-                    output = outputs["stay_awake"],
-                    onExecute = { activeDialog = MiscDialogType.STAY_AWAKE },
-                    onDismissOutput = { outputs.remove("stay_awake") }
+                    isRunning = "stay_awake" in state.runningActions,
+                    output = state.outputs["stay_awake"],
+                    onExecute = { actions.onOpenDialog(MiscDialogType.STAY_AWAKE) },
+                    onDismissOutput = { actions.onDismissOutput("stay_awake") }
                 )
             }
 
@@ -379,52 +285,37 @@ fun MiscScreen(
 
             item {
                 MiscActionCard(
-                    id = "expand_notifs",
                     title = stringResource(R.string.adb_misc_expand_notifs_title),
                     description = stringResource(R.string.adb_misc_expand_notifs_desc),
                     icon = Icons.Filled.Notifications,
-                    isRunning = runningActions["expand_notifs"] == true,
-                    output = outputs["expand_notifs"],
-                    onExecute = {
-                        executeAction("expand_notifs", "cmd statusbar expand-notifications || service call statusbar 1") {
-                            "Notification shade expanded."
-                        }
-                    },
-                    onDismissOutput = { outputs.remove("expand_notifs") }
+                    isRunning = "expand_notifs" in state.runningActions,
+                    output = state.outputs["expand_notifs"],
+                    onExecute = actions.onExpandNotifications,
+                    onDismissOutput = { actions.onDismissOutput("expand_notifs") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "expand_qs",
                     title = stringResource(R.string.adb_misc_expand_qs_title),
                     description = stringResource(R.string.adb_misc_expand_qs_desc),
                     icon = Icons.Filled.Settings,
-                    isRunning = runningActions["expand_qs"] == true,
-                    output = outputs["expand_qs"],
-                    onExecute = {
-                        executeAction("expand_qs", "cmd statusbar expand-settings || service call statusbar 2") {
-                            "Quick Settings panel expanded."
-                        }
-                    },
-                    onDismissOutput = { outputs.remove("expand_qs") }
+                    isRunning = "expand_qs" in state.runningActions,
+                    output = state.outputs["expand_qs"],
+                    onExecute = actions.onExpandQuickSettings,
+                    onDismissOutput = { actions.onDismissOutput("expand_qs") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "collapse_statusbar",
                     title = stringResource(R.string.adb_misc_collapse_statusbar_title),
                     description = stringResource(R.string.adb_misc_collapse_statusbar_desc),
                     icon = Icons.Filled.VerticalAlignTop,
-                    isRunning = runningActions["collapse_statusbar"] == true,
-                    output = outputs["collapse_statusbar"],
-                    onExecute = {
-                        executeAction("collapse_statusbar", "cmd statusbar collapse || service call statusbar 3") {
-                            "Status bar collapsed."
-                        }
-                    },
-                    onDismissOutput = { outputs.remove("collapse_statusbar") }
+                    isRunning = "collapse_statusbar" in state.runningActions,
+                    output = state.outputs["collapse_statusbar"],
+                    onExecute = actions.onCollapseStatusBar,
+                    onDismissOutput = { actions.onDismissOutput("collapse_statusbar") }
                 )
             }
 
@@ -438,53 +329,49 @@ fun MiscScreen(
 
             item {
                 MiscActionCard(
-                    id = "demo_mode",
                     title = stringResource(R.string.adb_misc_demo_mode_title),
                     description = stringResource(R.string.adb_misc_demo_mode_desc),
                     icon = Icons.Filled.PhotoCamera,
-                    isRunning = runningActions["demo_mode"] == true,
-                    output = outputs["demo_mode"],
-                    onExecute = { activeDialog = MiscDialogType.DEMO_MODE },
-                    onDismissOutput = { outputs.remove("demo_mode") }
+                    isRunning = "demo_mode" in state.runningActions,
+                    output = state.outputs["demo_mode"],
+                    onExecute = { actions.onOpenDialog(MiscDialogType.DEMO_MODE) },
+                    onDismissOutput = { actions.onDismissOutput("demo_mode") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "show_touches",
                     title = stringResource(R.string.adb_misc_show_touches_title),
                     description = stringResource(R.string.adb_misc_show_touches_desc),
                     icon = Icons.Filled.TouchApp,
-                    isRunning = runningActions["show_touches"] == true,
-                    output = outputs["show_touches"],
-                    onExecute = { toggleSetting("show_touches", "system", "show_touches", context.getString(R.string.adb_misc_show_touches_title)) },
-                    onDismissOutput = { outputs.remove("show_touches") }
+                    isRunning = "show_touches" in state.runningActions,
+                    output = state.outputs["show_touches"],
+                    onExecute = actions.onToggleShowTouches,
+                    onDismissOutput = { actions.onDismissOutput("show_touches") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "pointer_location",
                     title = stringResource(R.string.adb_misc_pointer_location_title),
                     description = stringResource(R.string.adb_misc_pointer_location_desc),
                     icon = Icons.Filled.AdsClick,
-                    isRunning = runningActions["pointer_location"] == true,
-                    output = outputs["pointer_location"],
-                    onExecute = { toggleSetting("pointer_location", "system", "pointer_location", context.getString(R.string.adb_misc_pointer_location_title)) },
-                    onDismissOutput = { outputs.remove("pointer_location") }
+                    isRunning = "pointer_location" in state.runningActions,
+                    output = state.outputs["pointer_location"],
+                    onExecute = actions.onTogglePointerLocation,
+                    onDismissOutput = { actions.onDismissOutput("pointer_location") }
                 )
             }
 
             item {
                 MiscActionCard(
-                    id = "anim_scale",
                     title = stringResource(R.string.adb_misc_anim_scale_title),
                     description = stringResource(R.string.adb_misc_anim_scale_desc),
                     icon = Icons.Filled.Speed,
-                    isRunning = runningActions["anim_scale"] == true,
-                    output = outputs["anim_scale"],
-                    onExecute = { activeDialog = MiscDialogType.ANIMATION_SCALE },
-                    onDismissOutput = { outputs.remove("anim_scale") }
+                    isRunning = "anim_scale" in state.runningActions,
+                    output = state.outputs["anim_scale"],
+                    onExecute = { actions.onOpenDialog(MiscDialogType.ANIMATION_SCALE) },
+                    onDismissOutput = { actions.onDismissOutput("anim_scale") }
                 )
             }
 
@@ -498,14 +385,13 @@ fun MiscScreen(
 
             item {
                 MiscActionCard(
-                    id = "battery_sim",
                     title = stringResource(R.string.adb_misc_battery_sim_title),
                     description = stringResource(R.string.adb_misc_battery_sim_desc),
                     icon = Icons.Filled.BatteryChargingFull,
-                    isRunning = runningActions["battery_sim"] == true,
-                    output = outputs["battery_sim"],
-                    onExecute = { activeDialog = MiscDialogType.BATTERY },
-                    onDismissOutput = { outputs.remove("battery_sim") }
+                    isRunning = "battery_sim" in state.runningActions,
+                    output = state.outputs["battery_sim"],
+                    onExecute = { actions.onOpenDialog(MiscDialogType.BATTERY) },
+                    onDismissOutput = { actions.onDismissOutput("battery_sim") }
                 )
             }
 
@@ -519,14 +405,13 @@ fun MiscScreen(
 
             item {
                 MiscActionCard(
-                    id = "open_url",
                     title = stringResource(R.string.adb_misc_open_url_title),
                     description = stringResource(R.string.adb_misc_open_url_desc),
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
-                    isRunning = runningActions["open_url"] == true,
-                    output = outputs["open_url"],
-                    onExecute = { activeDialog = MiscDialogType.OPEN_URL },
-                    onDismissOutput = { outputs.remove("open_url") }
+                    isRunning = "open_url" in state.runningActions,
+                    output = state.outputs["open_url"],
+                    onExecute = { actions.onOpenDialog(MiscDialogType.OPEN_URL) },
+                    onDismissOutput = { actions.onDismissOutput("open_url") }
                 )
             }
 
@@ -540,9 +425,9 @@ fun MiscScreen(
     // CONFIRMATION DIALOG FOR CLEAR ACTIVE APP DATA
     // =========================================================================
 
-    pendingClearPackage?.let { pkg ->
+    state.pendingClearPackage?.let { pkg ->
         AlertDialog(
-            onDismissRequest = { pendingClearPackage = null },
+            onDismissRequest = actions.onDismissClearPackage,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
@@ -555,13 +440,7 @@ fun MiscScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        val targetPkg = pkg
-                        pendingClearPackage = null
-                        executeAction("clear_app", "pm clear $targetPkg") {
-                            "Cleared all data for package: $targetPkg\n$it"
-                        }
-                    },
+                    onClick = actions.onConfirmClearPackage,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -570,7 +449,7 @@ fun MiscScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { pendingClearPackage = null },
+                    onClick = actions.onDismissClearPackage,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(stringResource(R.string.btn_cancel))
@@ -583,10 +462,10 @@ fun MiscScreen(
     // DIALOGS FOR TILES THAT REQUIRE PARAMETERS / PRESETS
     // =========================================================================
 
-    when (activeDialog) {
+    when (state.activeDialog) {
         MiscDialogType.ORIENTATION -> {
             AlertDialog(
-                onDismissRequest = { activeDialog = MiscDialogType.NONE },
+                onDismissRequest = actions.onDismissDialog,
                 title = { Text(stringResource(R.string.adb_misc_dialog_orientation_title)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -597,12 +476,7 @@ fun MiscScreen(
                             stringResource(R.string.adb_misc_orientation_270) to 3
                         ).forEach { (label, value) ->
                             FilledTonalButton(
-                                onClick = {
-                                    activeDialog = MiscDialogType.NONE
-                                    executeAction("orientation", "settings put system accelerometer_rotation 0 && settings put system user_rotation $value") {
-                                        "Screen orientation set to: $label (Rotation: $value)"
-                                    }
-                                },
+                                onClick = { actions.onSelectOrientation(label, value) },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -614,7 +488,7 @@ fun MiscScreen(
                 confirmButton = {},
                 dismissButton = {
                     TextButton(
-                        onClick = { activeDialog = MiscDialogType.NONE },
+                        onClick = actions.onDismissDialog,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.btn_cancel))
@@ -625,21 +499,33 @@ fun MiscScreen(
 
         MiscDialogType.DENSITY -> {
             AlertDialog(
-                onDismissRequest = { activeDialog = MiscDialogType.NONE },
+                onDismissRequest = actions.onDismissDialog,
                 title = { Text(stringResource(R.string.adb_misc_dialog_density_title)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (currentDensityInfo.isNotBlank()) {
-                            Text(stringResource(R.string.adb_misc_density_current, currentDensityInfo), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state.currentDensityInfo.isNotBlank()) {
+                            Text(
+                                stringResource(R.string.adb_misc_density_current, state.currentDensityInfo),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.adb_misc_density_reading), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    stringResource(R.string.adb_misc_density_reading),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
 
-                        Text(stringResource(R.string.adb_misc_density_presets), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            stringResource(R.string.adb_misc_density_presets),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -648,7 +534,7 @@ fun MiscScreen(
                         ) {
                             listOf(360, 400, 420, 480, 560, 600).forEach { dpi ->
                                 SuggestionChip(
-                                    onClick = { inputDensity = dpi.toString() },
+                                    onClick = { actions.onDensityInputChange(dpi.toString()) },
                                     label = { Text("$dpi") },
                                     shape = RoundedCornerShape(8.dp)
                                 )
@@ -656,8 +542,8 @@ fun MiscScreen(
                         }
 
                         OutlinedTextField(
-                            value = inputDensity,
-                            onValueChange = { inputDensity = it },
+                            value = state.inputDensity,
+                            onValueChange = actions.onDensityInputChange,
                             placeholder = { Text(stringResource(R.string.adb_misc_density_placeholder)) },
                             label = { Text(stringResource(R.string.adb_misc_density_custom_label)) },
                             modifier = Modifier.fillMaxWidth(),
@@ -668,15 +554,7 @@ fun MiscScreen(
                 },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            val dpi = inputDensity.trim().toIntOrNull()
-                            if (dpi == null || dpi !in 72..1200) {
-                                Toast.makeText(context, context.getString(R.string.adb_misc_density_invalid), Toast.LENGTH_SHORT).show()
-                            } else {
-                                activeDialog = MiscDialogType.NONE
-                                executeAction("density", "wm density $dpi && wm density")
-                            }
-                        },
+                        onClick = actions.onApplyDensity,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.adb_misc_btn_apply))
@@ -685,19 +563,14 @@ fun MiscScreen(
                 dismissButton = {
                     Row {
                         OutlinedButton(
-                            onClick = {
-                                activeDialog = MiscDialogType.NONE
-                                executeAction("density", "wm density reset && wm density") {
-                                    "Reset to physical display density.\n$it"
-                                }
-                            },
+                            onClick = actions.onResetDensity,
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(stringResource(R.string.adb_misc_btn_reset_default))
                         }
                         Spacer(Modifier.width(8.dp))
                         TextButton(
-                            onClick = { activeDialog = MiscDialogType.NONE },
+                            onClick = actions.onDismissDialog,
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(stringResource(R.string.btn_cancel))
@@ -709,17 +582,25 @@ fun MiscScreen(
 
         MiscDialogType.RESOLUTION -> {
             AlertDialog(
-                onDismissRequest = { activeDialog = MiscDialogType.NONE },
+                onDismissRequest = actions.onDismissDialog,
                 title = { Text(stringResource(R.string.adb_misc_dialog_resolution_title)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        if (currentResInfo.isNotBlank()) {
-                            Text(stringResource(R.string.adb_misc_size_current, currentResInfo), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (state.currentResInfo.isNotBlank()) {
+                            Text(
+                                stringResource(R.string.adb_misc_size_current, state.currentResInfo),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         } else {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.adb_misc_resolution_reading), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    stringResource(R.string.adb_misc_resolution_reading),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
 
@@ -728,8 +609,8 @@ fun MiscScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedTextField(
-                                value = inputResWidth,
-                                onValueChange = { inputResWidth = it },
+                                value = state.inputResWidth,
+                                onValueChange = actions.onResWidthChange,
                                 label = { Text(stringResource(R.string.adb_misc_resolution_width)) },
                                 placeholder = { Text("1080") },
                                 modifier = Modifier.weight(1f),
@@ -737,8 +618,8 @@ fun MiscScreen(
                                 singleLine = true
                             )
                             OutlinedTextField(
-                                value = inputResHeight,
-                                onValueChange = { inputResHeight = it },
+                                value = state.inputResHeight,
+                                onValueChange = actions.onResHeightChange,
                                 label = { Text(stringResource(R.string.adb_misc_resolution_height)) },
                                 placeholder = { Text("2400") },
                                 modifier = Modifier.weight(1f),
@@ -750,16 +631,7 @@ fun MiscScreen(
                 },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            val width = inputResWidth.trim().toIntOrNull()
-                            val height = inputResHeight.trim().toIntOrNull()
-                            if (width == null || height == null || width !in 240..10000 || height !in 240..10000) {
-                                Toast.makeText(context, context.getString(R.string.adb_misc_resolution_invalid), Toast.LENGTH_SHORT).show()
-                            } else {
-                                activeDialog = MiscDialogType.NONE
-                                executeAction("resolution", "wm size ${width}x${height} && wm size")
-                            }
-                        },
+                        onClick = actions.onApplyResolution,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.adb_misc_btn_apply))
@@ -768,19 +640,14 @@ fun MiscScreen(
                 dismissButton = {
                     Row {
                         OutlinedButton(
-                            onClick = {
-                                activeDialog = MiscDialogType.NONE
-                                executeAction("resolution", "wm size reset && wm size") {
-                                    "Reset to physical display size.\n$it"
-                                }
-                            },
+                            onClick = actions.onResetResolution,
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(stringResource(R.string.adb_misc_btn_reset_default))
                         }
                         Spacer(Modifier.width(8.dp))
                         TextButton(
-                            onClick = { activeDialog = MiscDialogType.NONE },
+                            onClick = actions.onDismissDialog,
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Text(stringResource(R.string.btn_cancel))
@@ -792,17 +659,12 @@ fun MiscScreen(
 
         MiscDialogType.STAY_AWAKE -> {
             AlertDialog(
-                onDismissRequest = { activeDialog = MiscDialogType.NONE },
+                onDismissRequest = actions.onDismissDialog,
                 title = { Text(stringResource(R.string.adb_misc_dialog_stay_awake_title)) },
                 text = { Text(stringResource(R.string.adb_misc_dialog_stay_awake_msg)) },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            activeDialog = MiscDialogType.NONE
-                            executeAction("stay_awake", "svc power stayon true || settings put global stay_on_while_plugged_in 7") {
-                                "Screen will stay awake while connected to USB."
-                            }
-                        },
+                        onClick = { actions.onSetStayAwake(true) },
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.adb_misc_btn_stay_awake_enable))
@@ -810,12 +672,7 @@ fun MiscScreen(
                 },
                 dismissButton = {
                     OutlinedButton(
-                        onClick = {
-                            activeDialog = MiscDialogType.NONE
-                            executeAction("stay_awake", "svc power stayon false || settings put global stay_on_while_plugged_in 0") {
-                                "Normal screen timeout restored."
-                            }
-                        },
+                        onClick = { actions.onSetStayAwake(false) },
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.adb_misc_btn_stay_awake_disable))
@@ -826,20 +683,12 @@ fun MiscScreen(
 
         MiscDialogType.DEMO_MODE -> {
             AlertDialog(
-                onDismissRequest = { activeDialog = MiscDialogType.NONE },
+                onDismissRequest = actions.onDismissDialog,
                 title = { Text(stringResource(R.string.adb_misc_dialog_demo_mode_title)) },
                 text = { Text(stringResource(R.string.adb_misc_dialog_demo_mode_msg)) },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            activeDialog = MiscDialogType.NONE
-                            executeAction(
-                                "demo_mode",
-                                "settings put global sysui_demo_allowed 1 && am broadcast -a com.android.systemui.demo -e command enter && am broadcast -a com.android.systemui.demo -e command clock -e hhmm 1200 && am broadcast -a com.android.systemui.demo -e command battery -e level 100 -e plugged false && am broadcast -a com.android.systemui.demo -e command network -e wifi show -e level 4 -e mobile show -e datatype lte -e level 4 && am broadcast -a com.android.systemui.demo -e command notifications -e visible false"
-                            ) {
-                                "Demo Mode active: 100% battery, 12:00 clock, notifications hidden."
-                            }
-                        },
+                        onClick = { actions.onSetDemoMode(true) },
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.adb_misc_btn_demo_mode_enter))
@@ -847,12 +696,7 @@ fun MiscScreen(
                 },
                 dismissButton = {
                     OutlinedButton(
-                        onClick = {
-                            activeDialog = MiscDialogType.NONE
-                            executeAction("demo_mode", "am broadcast -a com.android.systemui.demo -e command exit") {
-                                "Exited Demo Mode. Normal status bar restored."
-                            }
-                        },
+                        onClick = { actions.onSetDemoMode(false) },
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.adb_misc_btn_demo_mode_exit))
@@ -863,7 +707,7 @@ fun MiscScreen(
 
         MiscDialogType.ANIMATION_SCALE -> {
             AlertDialog(
-                onDismissRequest = { activeDialog = MiscDialogType.NONE },
+                onDismissRequest = actions.onDismissDialog,
                 title = { Text(stringResource(R.string.adb_misc_dialog_anim_scale_title)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -875,15 +719,7 @@ fun MiscScreen(
                             "2.0x (Slow Motion)" to "2.0"
                         ).forEach { (label, scale) ->
                             FilledTonalButton(
-                                onClick = {
-                                    activeDialog = MiscDialogType.NONE
-                                    executeAction(
-                                        "anim_scale",
-                                        "settings put global window_animation_scale $scale && settings put global transition_animation_scale $scale && settings put global animator_duration_scale $scale"
-                                    ) {
-                                        "Window, transition, and animator scales set to $label ($scale)"
-                                    }
-                                },
+                                onClick = { actions.onSetAnimationScale(label, scale) },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -895,7 +731,7 @@ fun MiscScreen(
                 confirmButton = {},
                 dismissButton = {
                     TextButton(
-                        onClick = { activeDialog = MiscDialogType.NONE },
+                        onClick = actions.onDismissDialog,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.btn_cancel))
@@ -906,21 +742,22 @@ fun MiscScreen(
 
         MiscDialogType.BATTERY -> {
             AlertDialog(
-                onDismissRequest = { activeDialog = MiscDialogType.NONE },
+                onDismissRequest = actions.onDismissDialog,
                 title = { Text(stringResource(R.string.adb_misc_dialog_battery_title)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(stringResource(R.string.adb_misc_battery_level_label), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            stringResource(R.string.adb_misc_battery_level_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf(5, 20, 50, 100).forEach { lvl ->
                                 OutlinedButton(
-                                    onClick = {
-                                        activeDialog = MiscDialogType.NONE
-                                        executeAction("battery_sim", "dumpsys battery set level $lvl && dumpsys battery")
-                                    },
+                                    onClick = { actions.onSetBatteryLevel(lvl) },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(2.dp)
@@ -931,26 +768,24 @@ fun MiscScreen(
                         }
 
                         Spacer(Modifier.height(4.dp))
-                        Text(stringResource(R.string.adb_misc_battery_charging_label), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            stringResource(R.string.adb_misc_battery_charging_label),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             FilledTonalButton(
-                                onClick = {
-                                    activeDialog = MiscDialogType.NONE
-                                    executeAction("battery_sim", "dumpsys battery set status 2 && dumpsys battery set ac 1 && dumpsys battery")
-                                },
+                                onClick = { actions.onSetBatteryCharging(true) },
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Text(stringResource(R.string.adb_misc_battery_btn_charging))
                             }
                             FilledTonalButton(
-                                onClick = {
-                                    activeDialog = MiscDialogType.NONE
-                                    executeAction("battery_sim", "dumpsys battery set status 3 && dumpsys battery set ac 0 && dumpsys battery")
-                                },
+                                onClick = { actions.onSetBatteryCharging(false) },
                                 modifier = Modifier.weight(1f),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -961,12 +796,7 @@ fun MiscScreen(
                 },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            activeDialog = MiscDialogType.NONE
-                            executeAction("battery_sim", "dumpsys battery reset && dumpsys battery") {
-                                "Battery simulation reset to real hardware state."
-                            }
-                        },
+                        onClick = actions.onResetBattery,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.adb_misc_battery_btn_reset))
@@ -974,7 +804,7 @@ fun MiscScreen(
                 },
                 dismissButton = {
                     TextButton(
-                        onClick = { activeDialog = MiscDialogType.NONE },
+                        onClick = actions.onDismissDialog,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.btn_cancel))
@@ -985,14 +815,14 @@ fun MiscScreen(
 
         MiscDialogType.OPEN_URL -> {
             AlertDialog(
-                onDismissRequest = { activeDialog = MiscDialogType.NONE },
+                onDismissRequest = actions.onDismissDialog,
                 title = { Text(stringResource(R.string.adb_misc_dialog_open_url_title)) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.adb_misc_dialog_open_url_msg), style = MaterialTheme.typography.bodySmall)
                         OutlinedTextField(
-                            value = inputUrl,
-                            onValueChange = { inputUrl = it },
+                            value = state.inputUrl,
+                            onValueChange = actions.onUrlInputChange,
                             placeholder = { Text(stringResource(R.string.adb_misc_open_url_placeholder)) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
@@ -1002,22 +832,7 @@ fun MiscScreen(
                 },
                 confirmButton = {
                     Button(
-                        onClick = {
-                            val trimmedUrl = inputUrl.trim()
-                            if (trimmedUrl.isNotBlank()) {
-                                val formattedUrl = if (!trimmedUrl.startsWith("http://", ignoreCase = true) &&
-                                    !trimmedUrl.startsWith("https://", ignoreCase = true) &&
-                                    !trimmedUrl.contains("://")
-                                ) {
-                                    "https://$trimmedUrl"
-                                } else trimmedUrl
-                                val escapedArg = escapeShellArg(formattedUrl)
-                                activeDialog = MiscDialogType.NONE
-                                executeAction("open_url", "am start -a android.intent.action.VIEW -d $escapedArg") {
-                                    "Opened URL: $formattedUrl"
-                                }
-                            }
-                        },
+                        onClick = actions.onOpenUrl,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.adb_misc_btn_open))
@@ -1025,7 +840,7 @@ fun MiscScreen(
                 },
                 dismissButton = {
                     TextButton(
-                        onClick = { activeDialog = MiscDialogType.NONE },
+                        onClick = actions.onDismissDialog,
                         shape = RoundedCornerShape(12.dp)
                     ) {
                         Text(stringResource(R.string.btn_cancel))
@@ -1051,7 +866,6 @@ private fun SectionHeader(title: String) {
 
 @Composable
 private fun MiscActionCard(
-    id: String,
     title: String,
     description: String,
     icon: ImageVector,
