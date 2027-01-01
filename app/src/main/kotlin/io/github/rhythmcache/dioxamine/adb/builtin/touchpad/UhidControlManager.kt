@@ -576,8 +576,8 @@ class UhidControlManager(
         runCatching {
             runBlocking(Dispatchers.IO) {
                 withTimeoutOrNull(300) {
-                    controlStream?.let { stream ->
-                        streamWriteMutex.withLock {
+                    streamWriteMutex.withLock {
+                        controlStream?.let { stream ->
                             if (!stream.isClosed) {
                                 // Release mouse buttons if held
                                 if (currentMouseButtons.getAndSet(0) != 0) {
