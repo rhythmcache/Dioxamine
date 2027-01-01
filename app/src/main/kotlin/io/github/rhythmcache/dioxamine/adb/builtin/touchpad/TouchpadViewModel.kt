@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 
 class TouchpadViewModel(
@@ -97,17 +98,13 @@ class TouchpadViewModel(
     }
 
     fun onLeftPressDown() {
-        _uiState.update { state ->
-            updateButtonMask(left = true, right = state.isRightButtonHeld)
-            state.copy(isLeftButtonHeld = true)
-        }
+        val updated = _uiState.updateAndGet { it.copy(isLeftButtonHeld = true) }
+        updateButtonMask(left = updated.isLeftButtonHeld, right = updated.isRightButtonHeld)
     }
 
     fun onLeftPressUp() {
-        _uiState.update { state ->
-            updateButtonMask(left = false, right = state.isRightButtonHeld)
-            state.copy(isLeftButtonHeld = false)
-        }
+        val updated = _uiState.updateAndGet { it.copy(isLeftButtonHeld = false) }
+        updateButtonMask(left = updated.isLeftButtonHeld, right = updated.isRightButtonHeld)
     }
 
     fun onMiddleClick() {
@@ -115,17 +112,13 @@ class TouchpadViewModel(
     }
 
     fun onRightPressDown() {
-        _uiState.update { state ->
-            updateButtonMask(left = state.isLeftButtonHeld, right = true)
-            state.copy(isRightButtonHeld = true)
-        }
+        val updated = _uiState.updateAndGet { it.copy(isRightButtonHeld = true) }
+        updateButtonMask(left = updated.isLeftButtonHeld, right = updated.isRightButtonHeld)
     }
 
     fun onRightPressUp() {
-        _uiState.update { state ->
-            updateButtonMask(left = state.isLeftButtonHeld, right = false)
-            state.copy(isRightButtonHeld = false)
-        }
+        val updated = _uiState.updateAndGet { it.copy(isRightButtonHeld = false) }
+        updateButtonMask(left = updated.isLeftButtonHeld, right = updated.isRightButtonHeld)
     }
 
     fun sendKey(hidCode: Int) {
