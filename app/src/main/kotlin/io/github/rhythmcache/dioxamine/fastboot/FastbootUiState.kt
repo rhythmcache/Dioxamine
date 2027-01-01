@@ -3,6 +3,7 @@ package io.github.rhythmcache.dioxamine.fastboot
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.vector.ImageVector
+import io.github.rhythmcache.dioxamine.R
 
 enum class FastbootTopTab(@StringRes val labelRes: Int) {
     ACTIONS(R.string.fastboot_tab_actions),
