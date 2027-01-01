@@ -68,7 +68,9 @@ import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.builtin.touchpad.HidKeyCodes
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
@@ -195,7 +197,11 @@ internal fun ScrcpyVideoPlayer(
         try {
             PixelCopy.request(sv, bitmap, { copyResult ->
                 if (copyResult == PixelCopy.SUCCESS) {
-                    val job = coroutineScope.launch(Dispatchers.IO) {
+                    if (!coroutineScope.isActive) {
+                        bitmap.recycle()
+                        return@request
+                    }
+                    coroutineScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
                         try {
                             val savedFile = RecordingsManager.saveScreenshot(appContext, bitmap)
                             withContext(Dispatchers.Main) {
@@ -216,9 +222,6 @@ internal fun ScrcpyVideoPlayer(
                         } finally {
                             bitmap.recycle()
                         }
-                    }
-                    if (job.isCancelled) {
-                        bitmap.recycle()
                     }
                 } else {
                     bitmap.recycle()
