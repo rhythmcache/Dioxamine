@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
+import io.github.rhythmcache.dioxamine.core.Constants
 import io.github.rhythmcache.dioxamine.core.FileUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -204,14 +205,14 @@ class FileManagerViewModel internal constructor(
         val bridge = currentBridge ?: return
         val scopeForDaemon = daemonScope ?: vmScope
         loadJob?.cancel()
-        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        _uiState.update { it.copy(isLoading = true, error = null) }
 
         val job = vmScope.launch(ioDispatcher) {
             val thisJob = currentCoroutineContext()[Job]
             try {
                 val daemonReady = bridge.ensureDxlsDaemon(appContext, scopeForDaemon)
                 if (!daemonReady) {
-                    throw Exception("Failed to connect to dxls socket server @dxls")
+                    throw DxlsDaemonConnectionException()
                 }
                 val result = bridge.listDirectory(targetPath)
                 withContext(mainDispatcher) {
@@ -227,12 +228,37 @@ class FileManagerViewModel internal constructor(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (err: Exception) {
+            } catch (_: DxlsDaemonConnectionException) {
                 withContext(mainDispatcher) {
                     if (loadJob !== thisJob) return@withContext
                     _uiState.update {
                         it.copy(
-                            errorMessage = err.message ?: "Failed to list directory",
+                            error = FileManagerError.Resource(R.string.file_manager_daemon_connect_failed),
+                            isLoading = false
+                        )
+                    }
+                }
+            } catch (_: DirectoryNotReadableException) {
+                withContext(mainDispatcher) {
+                    if (loadJob !== thisJob) return@withContext
+                    _uiState.update {
+                        it.copy(
+                            error = FileManagerError.Resource(R.string.file_manager_read_denied),
+                            isLoading = false
+                        )
+                    }
+                }
+            } catch (err: Exception) {
+                withContext(mainDispatcher) {
+                    if (loadJob !== thisJob) return@withContext
+                    val msg = err.message?.takeIf { it.isNotBlank() }
+                    _uiState.update {
+                        it.copy(
+                            error = if (msg != null) {
+                                FileManagerError.Text(msg)
+                            } else {
+                                FileManagerError.Resource(R.string.file_manager_list_failed)
+                            },
                             isLoading = false
                         )
                     }
@@ -260,8 +286,8 @@ class FileManagerViewModel internal constructor(
             dismissDialog()
         } else if (state.isSearching) {
             _uiState.update { it.copy(isSearching = false, searchQuery = "") }
-        } else if (state.currentPath != "/sdcard" && state.currentPath != "/") {
-            val parent = java.io.File(state.currentPath).parent ?: "/sdcard"
+        } else if (state.currentPath != Constants.DEFAULT_REMOTE_BROWSE_PATH && state.currentPath != "/") {
+            val parent = java.io.File(state.currentPath).parent ?: Constants.DEFAULT_REMOTE_BROWSE_PATH
             loadDirectory(parent, appContext)
         } else {
             onNavigateBack()
@@ -514,18 +540,24 @@ class FileManagerViewModel internal constructor(
         val job = vmScope.launch(ioDispatcher) {
             val target = if (state.currentPath == "/") "/$name" else "${state.currentPath}/$name"
             var errorMsg: String? = null
+            var hasError = false
             try {
                 bridge.createFolder(target)
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Exception) {
-                errorMsg = err.message ?: "Failed to create folder"
+                hasError = true
+                errorMsg = err.message?.takeIf { it.isNotBlank() }
             }
             withContext(mainDispatcher) {
                 if (currentBridge === bridge) {
                     _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
-                    if (errorMsg != null) {
-                        emitTextToast(errorMsg!!)
+                    if (hasError) {
+                        if (errorMsg != null) {
+                            emitTextToast(errorMsg!!)
+                        } else {
+                            emitResourceToast(R.string.file_manager_create_folder_failed, isLong = true)
+                        }
                     } else {
                         loadDirectory(state.currentPath, appContext)
                     }
@@ -545,18 +577,24 @@ class FileManagerViewModel internal constructor(
         _uiState.update { it.copy(isOperating = true) }
         val job = vmScope.launch(ioDispatcher) {
             var errorMsg: String? = null
+            var hasError = false
             try {
                 bridge.renameItem(item.path, newPath)
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Exception) {
-                errorMsg = err.message ?: "Failed to rename item"
+                hasError = true
+                errorMsg = err.message?.takeIf { it.isNotBlank() }
             }
             withContext(mainDispatcher) {
                 if (currentBridge === bridge) {
                     _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
-                    if (errorMsg != null) {
-                        emitTextToast(errorMsg!!)
+                    if (hasError) {
+                        if (errorMsg != null) {
+                            emitTextToast(errorMsg!!)
+                        } else {
+                            emitResourceToast(R.string.file_manager_rename_failed, isLong = true)
+                        }
                     } else {
                         loadDirectory(state.currentPath, appContext)
                     }
@@ -574,18 +612,24 @@ class FileManagerViewModel internal constructor(
         _uiState.update { it.copy(isOperating = true) }
         val job = vmScope.launch(ioDispatcher) {
             var errorMsg: String? = null
+            var hasError = false
             try {
                 bridge.deleteItem(item.path)
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Exception) {
-                errorMsg = err.message ?: "Failed to delete item"
+                hasError = true
+                errorMsg = err.message?.takeIf { it.isNotBlank() }
             }
             withContext(mainDispatcher) {
                 if (currentBridge === bridge) {
                     _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
-                    if (errorMsg != null) {
-                        emitTextToast(errorMsg!!)
+                    if (hasError) {
+                        if (errorMsg != null) {
+                            emitTextToast(errorMsg!!)
+                        } else {
+                            emitResourceToast(R.string.file_manager_delete_failed, isLong = true)
+                        }
                     } else {
                         loadDirectory(state.currentPath, appContext)
                     }

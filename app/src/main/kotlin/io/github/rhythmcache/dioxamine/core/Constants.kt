@@ -36,4 +36,9 @@ object Constants {
 
     const val ADB_EXEC_LOGCAT = "exec:logcat -v threadtime"
     const val ADB_EXEC_LOGCAT_CLEAR = "exec:logcat -c"
+
+    const val DXLS_SOCKET_SERVICE = "localabstract:dxls"
+    const val DXLS_REMOTE_PATH = "$DEVICE_TMP_DIR/dxls"
+    const val DXLS_ASSET_PREFIX = "dxls/dxls-"
+    const val DEFAULT_REMOTE_BROWSE_PATH = "/sdcard"
 }

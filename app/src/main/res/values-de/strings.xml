@@ -443,6 +443,18 @@
     <string name="file_manager_retry">Erneut versuchen</string>
     <string name="file_manager_create">Erstellen</string>
     <string name="file_manager_rename">Umbenennen</string>
+    <string name="file_manager_upload_success">%1$s erfolgreich hochgeladen</string>
+    <string name="file_manager_uploading">Lade %1$s hoch (%2$s)</string>
+    <string name="file_manager_downloading">Lade %1$s herunter (%2$s)</string>
+    <string name="file_manager_transfer_in_progress">Eine andere Dateiübertragung läuft bereits</string>
+    <string name="file_manager_daemon_connect_failed">Verbindung zum dxls-Socket-Server fehlgeschlagen</string>
+    <string name="file_manager_read_denied">Zugriff verweigert: Verzeichnis ist nicht lesbar</string>
+    <string name="file_manager_list_failed">Verzeichnis konnte nicht aufgelistet werden</string>
+    <string name="file_manager_create_folder_failed">Ordner konnte nicht erstellt werden</string>
+    <string name="file_manager_rename_failed">Element konnte nicht umbenannt werden</string>
+    <string name="file_manager_delete_failed">Element konnte nicht gelöscht werden</string>
+    <string name="file_manager_access_denied">Zugriff verweigert</string>
+    <string name="file_manager_prop_size_bytes">%1$s (%2$d Bytes)</string>
 
     <!-- Package Manager -->
     <string name="pkg_manager_title">Paketmanager</string>

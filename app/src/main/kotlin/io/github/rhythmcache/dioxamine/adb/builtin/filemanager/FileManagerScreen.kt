@@ -153,7 +153,7 @@ private fun FileManagerRoute(
                 if (event.deviceId == activeDeviceId && fmVm.uiState.value.currentPath == event.remoteDir) {
                     fmVm.loadDirectory(event.remoteDir, context.applicationContext)
                 }
-                "${event.fileName} (${event.deviceLabel})"
+                "${context.getString(R.string.file_manager_upload_success, event.fileName)} (${event.deviceLabel})"
             }
             is FileTransferEvent.UploadFailed -> {
                 "${context.getString(R.string.file_manager_upload_failed, event.fileName, event.error)} (${event.deviceLabel})"
@@ -214,6 +214,8 @@ private fun FileManagerRoute(
                 val handle = AdbFileTransferTargetHandle(activeDeviceId, activeConn.label, client)
                 if (opsVm.setPendingUpload(handle, fmVm.uiState.value.currentPath)) {
                     pushLauncher.launch(arrayOf("*/*"))
+                } else {
+                    Toast.makeText(context, context.getString(R.string.file_manager_transfer_in_progress), Toast.LENGTH_SHORT).show()
                 }
             },
             onOpenCreateFolderDialog = { fmVm.openCreateFolderDialog() },
@@ -239,6 +241,8 @@ private fun FileManagerRoute(
                 val handle = AdbFileTransferTargetHandle(activeDeviceId, activeConn.label, client)
                 if (opsVm.setPendingDownload(handle, item)) {
                     pullLauncher.launch(item.name)
+                } else {
+                    Toast.makeText(context, context.getString(R.string.file_manager_transfer_in_progress), Toast.LENGTH_SHORT).show()
                 }
             },
             onOpenRenameDialog = { item -> fmVm.openRenameDialog(item) },
@@ -332,6 +336,10 @@ internal fun FileManagerContent(
             }
 
             state.activeTransfer?.let { transfer ->
+                val transferText = when (transfer.kind) {
+                    FileTransferKind.UPLOAD -> stringResource(R.string.file_manager_uploading, transfer.fileName, transfer.deviceLabel)
+                    FileTransferKind.DOWNLOAD -> stringResource(R.string.file_manager_downloading, transfer.fileName, transfer.deviceLabel)
+                }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -339,7 +347,7 @@ internal fun FileManagerContent(
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
                     Text(
-                        text = "${transfer.fileName} (${transfer.deviceLabel})",
+                        text = transferText,
                         style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -352,10 +360,14 @@ internal fun FileManagerContent(
                 }
             }
 
-            if (state.errorMessage != null) {
+            if (state.error != null) {
+                val errorText = when (state.error) {
+                    is FileManagerError.Resource -> stringResource(state.error.resId)
+                    is FileManagerError.Text -> state.error.message
+                }
                 Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(state.errorMessage, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                        Text(errorText, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(8.dp))
                         Button(onClick = actions.onRefresh) {
                             Text(stringResource(R.string.file_manager_retry))
@@ -403,7 +415,10 @@ internal fun FileManagerContent(
                     if (item.isSymlink && item.symlinkTarget != null) {
                         PropertyRow(stringResource(R.string.file_manager_prop_link_target), "${item.path} -> ${item.symlinkTarget}")
                     }
-                    if (!item.isDirectory) PropertyRow(stringResource(R.string.file_manager_prop_size), "${formatFileSize(item.size)} (${item.size} bytes)")
+                    if (!item.isDirectory) PropertyRow(
+                        stringResource(R.string.file_manager_prop_size),
+                        stringResource(R.string.file_manager_prop_size_bytes, formatFileSize(item.size), item.size)
+                    )
                     if (item.permissions.isNotEmpty()) PropertyRow(stringResource(R.string.file_manager_prop_mode), item.permissions)
                 }
             },
@@ -637,7 +652,7 @@ private fun FileItemRow(
                         Spacer(Modifier.height(2.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (item.hasWarnError) {
-                                Text(item.warnErrorMsg ?: "Access Denied", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                Text(item.warnErrorMsg ?: stringResource(R.string.file_manager_access_denied), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                             } else {
                                 if (item.isSymlink && item.symlinkTarget != null) {
                                     Text("-> ${item.symlinkTarget}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)

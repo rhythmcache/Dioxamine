@@ -19,8 +19,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
+
+internal class DxlsDaemonConnectionException : IOException()
+internal class DirectoryNotReadableException : IOException()
 
 internal interface FileManagerStream : Closeable {
     suspend fun read(buffer: ByteArray): Int
@@ -82,7 +86,7 @@ internal object FileManagerHelpers {
     }
 
     suspend fun shutdownDxlsDaemon(client: AdbClient) {
-        val shutdownStream = AdbFileManagerStream(client.open("localabstract:dxls"))
+        val shutdownStream = AdbFileManagerStream(client.open(Constants.DXLS_SOCKET_SERVICE))
         withStreamCloseOnCancel(shutdownStream) {
             val req = JSONObject().put("cmd", "shutdown").toString() + "\n"
             shutdownStream.write(req.toByteArray(Charsets.UTF_8))
@@ -97,9 +101,9 @@ internal object FileManagerHelpers {
         return ensureDxlsDaemon(
             openStream = { service -> AdbFileManagerStream(client.open(service)) },
             pushBinary = { abi ->
-                val assetPath = "dxls/dxls-$abi"
+                val assetPath = "${Constants.DXLS_ASSET_PREFIX}$abi"
                 context.assets.open(assetPath).use { input ->
-                    client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/dxls", mode = 493) // 493 = octal 0755
+                    client.sync.push(input, Constants.DXLS_REMOTE_PATH, mode = 493) // 493 = octal 0755
                 }
             },
             daemonScope = daemonScope
@@ -113,7 +117,7 @@ internal object FileManagerHelpers {
     ): Boolean {
         var daemonReady = false
         try {
-            val pingStream = openStream("localabstract:dxls")
+            val pingStream = openStream(Constants.DXLS_SOCKET_SERVICE)
             pingStream.close()
             daemonReady = true
         } catch (e: CancellationException) {
@@ -139,12 +143,12 @@ internal object FileManagerHelpers {
 
             pushBinary(abi)
 
-            val chmodStream = openStream("shell:chmod 755 ${Constants.DEVICE_TMP_DIR}/dxls")
+            val chmodStream = openStream("shell:chmod 755 ${Constants.DXLS_REMOTE_PATH}")
             chmodStream.close()
 
             daemonScope.launch(Dispatchers.IO) {
                 try {
-                    val daemonExecStream = openStream("shell:${Constants.DEVICE_TMP_DIR}/dxls")
+                    val daemonExecStream = openStream("shell:${Constants.DXLS_REMOTE_PATH}")
                     withStreamCloseOnCancel(daemonExecStream) {
                         val readBuf = ByteArray(1024)
                         while (currentCoroutineContext().isActive && daemonExecStream.read(readBuf) != -1) {
@@ -159,7 +163,7 @@ internal object FileManagerHelpers {
             for (i in 1..10) {
                 delay(100)
                 try {
-                    val testStream = openStream("localabstract:dxls")
+                    val testStream = openStream(Constants.DXLS_SOCKET_SERVICE)
                     testStream.close()
                     daemonReady = true
                     break
@@ -190,31 +194,14 @@ internal object FileManagerHelpers {
         val cleanPath = targetPath.trimEnd('/')
         val cmdPath = if (cleanPath.isEmpty()) "/" else cleanPath
 
-        val stream = openStream("localabstract:dxls")
-        val sb = withStreamCloseOnCancel(stream) {
-            val jsonReq = JSONObject().put("cmd", "list").put("path", cmdPath).toString() + "\n"
-            stream.write(jsonReq.toByteArray(Charsets.UTF_8))
-
-            val buf = ByteArray(16384)
-            val builder = StringBuilder()
-            while (currentCoroutineContext().isActive) {
-                val n = stream.read(buf)
-                if (n == -1) break
-                builder.append(String(buf, 0, n, Charsets.UTF_8))
-                if (builder.contains("\"type\":\"done\"")) break
-            }
-            builder
-        }
-
-        val rawLines = sb.toString().lines()
         val parsedItems = mutableListOf<RemoteFileItem>()
         var isWritable = true
+        var metaNotReadable = false
         var metaError: String? = null
 
-        for (line in rawLines) {
-            val trimmed = line.trim()
-            if (trimmed.isEmpty()) continue
-
+        fun handleJsonLine(rawLine: String): Boolean {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) return false
             try {
                 val json = JSONObject(trimmed)
                 when (json.optString("type")) {
@@ -222,7 +209,7 @@ internal object FileManagerHelpers {
                         val readable = json.optBoolean("readable", true)
                         isWritable = json.optBoolean("writable", true)
                         if (!readable) {
-                            metaError = "Permission Denied: Directory is not readable"
+                            metaNotReadable = true
                         } else if (!json.isNull("error")) {
                             metaError = json.optString("error")
                         }
@@ -254,7 +241,7 @@ internal object FileManagerHelpers {
                     }
                     "warn" -> {
                         val name = json.optString("name", "")
-                        val err = json.optString("error", "Access Error")
+                        val err = if (!json.isNull("error")) json.optString("error") else null
                         if (name.isNotEmpty()) {
                             val fullPath = if (cmdPath == "/") "/$name" else "$cmdPath/$name"
                             parsedItems.add(
@@ -263,16 +250,51 @@ internal object FileManagerHelpers {
                                     path = fullPath,
                                     isDirectory = false,
                                     hasWarnError = true,
-                                    warnErrorMsg = err
+                                    warnErrorMsg = err?.takeIf { it.isNotBlank() }
                                 )
                             )
                         }
                     }
+                    "done" -> return true
                 }
             } catch (_: Exception) {
             }
+            return false
         }
 
+        val stream = openStream(Constants.DXLS_SOCKET_SERVICE)
+        withStreamCloseOnCancel(stream) {
+            val jsonReq = JSONObject().put("cmd", "list").put("path", cmdPath).toString() + "\n"
+            stream.write(jsonReq.toByteArray(Charsets.UTF_8))
+
+            val buf = ByteArray(16384)
+            val lineBuffer = ByteArrayOutputStream()
+            var done = false
+            while (currentCoroutineContext().isActive && !done) {
+                val n = stream.read(buf)
+                if (n == -1) break
+                for (i in 0 until n) {
+                    val b = buf[i]
+                    if (b == '\n'.code.toByte()) {
+                        val line = String(lineBuffer.toByteArray(), Charsets.UTF_8)
+                        lineBuffer.reset()
+                        if (handleJsonLine(line)) {
+                            done = true
+                            break
+                        }
+                    } else {
+                        lineBuffer.write(b.toInt())
+                    }
+                }
+            }
+            if (!done && lineBuffer.size() > 0) {
+                handleJsonLine(String(lineBuffer.toByteArray(), Charsets.UTF_8))
+            }
+        }
+
+        if (metaNotReadable) {
+            throw DirectoryNotReadableException()
+        }
         if (metaError != null) {
             throw Exception(metaError)
         }

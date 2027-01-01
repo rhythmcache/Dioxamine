@@ -1,6 +1,7 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.filemanager
 
 import androidx.compose.runtime.Immutable
+import io.github.rhythmcache.dioxamine.core.Constants
 
 enum class ActiveFileDialog {
     NONE,
@@ -10,13 +11,18 @@ enum class ActiveFileDialog {
     DELETE
 }
 
+sealed interface FileManagerError {
+    data class Resource(val resId: Int) : FileManagerError
+    data class Text(val message: String) : FileManagerError
+}
+
 @Immutable
 data class FileManagerUiState(
     val activeDeviceId: String? = null,
-    val currentPath: String = "/sdcard",
+    val currentPath: String = Constants.DEFAULT_REMOTE_BROWSE_PATH,
     val fileList: List<RemoteFileItem> = emptyList(),
     val isLoading: Boolean = false,
-    val errorMessage: String? = null,
+    val error: FileManagerError? = null,
     val isDirectoryWritable: Boolean = true,
     val searchQuery: String = "",
     val isSearching: Boolean = false,
