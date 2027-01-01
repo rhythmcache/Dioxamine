@@ -18,7 +18,9 @@ data class PackageManagerUiState(
     val selectedAppForPermissions: AppPackageItem? = null,
     val selectedAppForUninstall: AppPackageItem? = null,
     val isPulling: Boolean = false,
-    val hasPendingPull: Boolean = false
+    val hasPendingPull: Boolean = false,
+    val activeOperation: PackageOperationProgress? = null,
+    val canInstall: Boolean = false
 ) {
     val allCount: Int get() = appList.size
     val userCount: Int get() = appList.count { !it.isSystem }
@@ -57,3 +59,27 @@ sealed interface PackageManagerToast {
         override val isLong: Boolean = true
     ) : PackageManagerToast
 }
+
+@Immutable
+data class PackageManagerActions(
+    val onBack: () -> Unit,
+    val onSearchQueryChange: (String) -> Unit,
+    val onToggleSearchActive: () -> Unit,
+    val onCloseSearch: () -> Unit,
+    val onRefresh: () -> Unit,
+    val onFilterDropdownExpandedChange: (Boolean) -> Unit,
+    val onSelectFilter: (AppFilter) -> Unit,
+    val onInstallClick: () -> Unit,
+    val onEnableDisableApp: (AppPackageItem) -> Unit,
+    val onForceStopApp: (AppPackageItem) -> Unit,
+    val onPullApp: (AppPackageItem) -> Unit,
+    val onRequestUninstallApp: (AppPackageItem) -> Unit,
+    val onConfirmUninstallApp: (AppPackageItem) -> Unit,
+    val onDismissUninstallDialog: () -> Unit,
+    val onOpenPermissionsDialog: (AppPackageItem) -> Unit,
+    val onDismissPermissionsDialog: () -> Unit,
+    val onGrantPermission: (permissionName: String, command: String) -> Unit,
+    val onOpenInfoDialog: (AppPackageItem) -> Unit,
+    val onDismissInfoDialog: () -> Unit,
+    val onOpenAppSettings: (AppPackageItem) -> Unit,
+)
