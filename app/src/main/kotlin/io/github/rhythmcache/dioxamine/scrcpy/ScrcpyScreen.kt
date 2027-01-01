@@ -107,39 +107,15 @@ fun ScrcpyScreen(
     val client = vm.activeClient()
     val isDeviceConnected = activeConn != null && client != null
 
-    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
-    val allowCustomValues = remember(prefs) { prefs.getBoolean("scrcpy_allow_custom_values", false) }
+    val prefsStore = remember(context) { ScrcpyPreferencesStore(context) }
+    val initialCustomOptions = remember(prefsStore) { prefsStore.loadCustomOptions() }
+    val allowCustomValues = initialCustomOptions.allowCustomValues
 
-    var customMaxSizes by remember {
-        mutableStateOf(
-            prefs.getStringSet("scrcpy_custom_max_sizes", emptySet())
-                ?.mapNotNull { it.toIntOrNull() }?.sorted() ?: emptyList()
-        )
-    }
-    var customFps by remember {
-        mutableStateOf(
-            prefs.getStringSet("scrcpy_custom_fps", emptySet())
-                ?.mapNotNull { it.toIntOrNull() }?.sorted() ?: emptyList()
-        )
-    }
-    var customBitrates by remember {
-        mutableStateOf(
-            prefs.getStringSet("scrcpy_custom_bitrates", emptySet())
-                ?.mapNotNull { it.toIntOrNull() }?.sorted() ?: emptyList()
-        )
-    }
-    var customAudioBitrates by remember {
-        mutableStateOf(
-            prefs.getStringSet("scrcpy_custom_audio_bitrates", emptySet())
-                ?.mapNotNull { it.toIntOrNull() }?.sorted() ?: emptyList()
-        )
-    }
-    var customDpis by remember {
-        mutableStateOf(
-            prefs.getStringSet("scrcpy_custom_dpis", emptySet())
-                ?.mapNotNull { it.toIntOrNull() }?.sorted() ?: emptyList()
-        )
-    }
+    var customMaxSizes by remember { mutableStateOf(initialCustomOptions.customMaxSizes) }
+    var customFps by remember { mutableStateOf(initialCustomOptions.customFps) }
+    var customBitrates by remember { mutableStateOf(initialCustomOptions.customBitrates) }
+    var customAudioBitrates by remember { mutableStateOf(initialCustomOptions.customAudioBitrates) }
+    var customDpis by remember { mutableStateOf(initialCustomOptions.customDpis) }
 
     var activeAddDialog by remember { mutableStateOf<AddCustomDialogType?>(null) }
     var dialogInputValue by remember { mutableStateOf("") }
@@ -999,31 +975,31 @@ fun ScrcpyScreen(
                                 AddCustomDialogType.MAX_SIZE -> {
                                     val newList = (customMaxSizes + num).distinct().sorted()
                                     customMaxSizes = newList
-                                    prefs.edit().putStringSet("scrcpy_custom_max_sizes", newList.map { it.toString() }.toSet()).apply()
+                                    prefsStore.saveCustomValues(AddCustomDialogType.MAX_SIZE, newList)
                                     config = config.copy(maxSize = num)
                                 }
                                 AddCustomDialogType.FPS -> {
                                     val newList = (customFps + num).distinct().sorted()
                                     customFps = newList
-                                    prefs.edit().putStringSet("scrcpy_custom_fps", newList.map { it.toString() }.toSet()).apply()
+                                    prefsStore.saveCustomValues(AddCustomDialogType.FPS, newList)
                                     config = config.copy(maxFps = num)
                                 }
                                 AddCustomDialogType.BITRATE -> {
                                     val newList = (customBitrates + num).distinct().sorted()
                                     customBitrates = newList
-                                    prefs.edit().putStringSet("scrcpy_custom_bitrates", newList.map { it.toString() }.toSet()).apply()
+                                    prefsStore.saveCustomValues(AddCustomDialogType.BITRATE, newList)
                                     config = config.copy(bitRateMbps = num)
                                 }
                                 AddCustomDialogType.AUDIO_BITRATE -> {
                                     val newList = (customAudioBitrates + num).distinct().sorted()
                                     customAudioBitrates = newList
-                                    prefs.edit().putStringSet("scrcpy_custom_audio_bitrates", newList.map { it.toString() }.toSet()).apply()
+                                    prefsStore.saveCustomValues(AddCustomDialogType.AUDIO_BITRATE, newList)
                                     config = config.copy(audioBitRateKbps = num)
                                 }
                                 AddCustomDialogType.DPI -> {
                                     val newList = (customDpis + num).distinct().sorted()
                                     customDpis = newList
-                                    prefs.edit().putStringSet("scrcpy_custom_dpis", newList.map { it.toString() }.toSet()).apply()
+                                    prefsStore.saveCustomValues(AddCustomDialogType.DPI, newList)
                                     config = config.copy(newDisplayDpi = num)
                                 }
                             }
