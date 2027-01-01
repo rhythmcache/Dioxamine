@@ -18,7 +18,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import org.json.JSONObject
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
@@ -88,7 +96,7 @@ internal object FileManagerHelpers {
     suspend fun shutdownDxlsDaemon(client: AdbClient) {
         val shutdownStream = AdbFileManagerStream(client.open(Constants.DXLS_SOCKET_SERVICE))
         withStreamCloseOnCancel(shutdownStream) {
-            val req = JSONObject().put("cmd", "shutdown").toString() + "\n"
+            val req = buildJsonObject { put("cmd", "shutdown") }.toString() + "\n"
             shutdownStream.write(req.toByteArray(Charsets.UTF_8))
         }
     }
@@ -203,27 +211,29 @@ internal object FileManagerHelpers {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) return false
             try {
-                val json = JSONObject(trimmed)
-                when (json.optString("type")) {
+                val json = Json.parseToJsonElement(trimmed).jsonObject
+                when (json["type"]?.jsonPrimitive?.contentOrNull) {
                     "meta" -> {
-                        val readable = json.optBoolean("readable", true)
-                        isWritable = json.optBoolean("writable", true)
+                        val readable = json["readable"]?.jsonPrimitive?.booleanOrNull ?: true
+                        isWritable = json["writable"]?.jsonPrimitive?.booleanOrNull ?: true
+                        val errEl = json["error"]
                         if (!readable) {
                             metaNotReadable = true
-                        } else if (!json.isNull("error")) {
-                            metaError = json.optString("error")
+                        } else if (errEl != null && errEl !is JsonNull) {
+                            metaError = errEl.jsonPrimitive.contentOrNull
                         }
                     }
                     "entry" -> {
-                        val name = json.getString("name")
-                        val ftype = json.getString("ftype")
+                        val name = json["name"]?.jsonPrimitive?.content ?: return false
+                        val ftype = json["ftype"]?.jsonPrimitive?.content ?: return false
                         val isDir = ftype == "dir"
                         val isSym = ftype == "symlink"
-                        val targetIsDir = json.optBoolean("target_is_dir", isDir)
-                        val size = json.optLong("size", 0L)
-                        val mtime = json.optLong("mtime", 0L)
-                        val mode = json.optString("mode", "")
-                        val symlinkTarget = if (!json.isNull("symlink_target")) json.optString("symlink_target") else null
+                        val targetIsDir = json["target_is_dir"]?.jsonPrimitive?.booleanOrNull ?: isDir
+                        val size = json["size"]?.jsonPrimitive?.longOrNull ?: 0L
+                        val mtime = json["mtime"]?.jsonPrimitive?.longOrNull ?: 0L
+                        val mode = json["mode"]?.jsonPrimitive?.contentOrNull ?: ""
+                        val symEl = json["symlink_target"]
+                        val symlinkTarget = if (symEl != null && symEl !is JsonNull) symEl.jsonPrimitive.contentOrNull else null
 
                         val fullPath = if (cmdPath == "/") "/$name" else "$cmdPath/$name"
                         parsedItems.add(
@@ -240,8 +250,9 @@ internal object FileManagerHelpers {
                         )
                     }
                     "warn" -> {
-                        val name = json.optString("name", "")
-                        val err = if (!json.isNull("error")) json.optString("error") else null
+                        val name = json["name"]?.jsonPrimitive?.contentOrNull ?: ""
+                        val errEl = json["error"]
+                        val err = if (errEl != null && errEl !is JsonNull) errEl.jsonPrimitive.contentOrNull else null
                         if (name.isNotEmpty()) {
                             val fullPath = if (cmdPath == "/") "/$name" else "$cmdPath/$name"
                             parsedItems.add(
@@ -264,7 +275,10 @@ internal object FileManagerHelpers {
 
         val stream = openStream(Constants.DXLS_SOCKET_SERVICE)
         withStreamCloseOnCancel(stream) {
-            val jsonReq = JSONObject().put("cmd", "list").put("path", cmdPath).toString() + "\n"
+            val jsonReq = buildJsonObject {
+                put("cmd", "list")
+                put("path", cmdPath)
+            }.toString() + "\n"
             stream.write(jsonReq.toByteArray(Charsets.UTF_8))
 
             val buf = ByteArray(16384)
