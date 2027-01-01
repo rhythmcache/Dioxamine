@@ -5,6 +5,7 @@ import android.net.Uri
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.adb.AdbStream
 import io.github.rhythmcache.dioxamine.core.Constants
+import io.github.rhythmcache.dioxamine.core.executeShellResult
 import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.Closeable
+import java.io.IOException
 
 internal interface FileManagerStream : Closeable {
     suspend fun read(buffer: ByteArray): Int
@@ -307,9 +309,11 @@ internal object FileManagerHelpers {
         remotePath: String,
         onProgress: (Long) -> Unit
     ) {
-        context.contentResolver.openInputStream(uri)?.use { inputStream ->
+        val inputStream = context.contentResolver.openInputStream(uri)
+            ?: throw IOException("Failed to open input stream for $uri")
+        inputStream.use { stream ->
             client.sync.push(
-                input = inputStream,
+                input = stream,
                 remotePath = remotePath,
                 onProgress = onProgress
             )
@@ -323,27 +327,35 @@ internal object FileManagerHelpers {
         uri: Uri,
         onProgress: (Long) -> Unit
     ) {
-        context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+        val outputStream = context.contentResolver.openOutputStream(uri)
+            ?: throw IOException("Failed to open output stream for $uri")
+        outputStream.use { stream ->
             client.sync.pull(
                 remotePath = remotePath,
-                output = outputStream,
+                output = stream,
                 onProgress = onProgress
             )
         }
     }
 
-    suspend fun createFolder(client: AdbClient, targetPath: String) {
-        val stream = client.open("shell:${buildCreateFolderCommand(targetPath)}")
-        stream.close()
+    suspend fun createFolder(client: AdbClient, supportsShellV2: Boolean, targetPath: String) {
+        val res = client.executeShellResult(buildCreateFolderCommand(targetPath), supportsShellV2)
+        if (!res.isSuccess) {
+            throw IOException(res.output.trim().ifBlank { "mkdir failed (exit ${res.exitCode})" })
+        }
     }
 
-    suspend fun renameItem(client: AdbClient, oldPath: String, newPath: String) {
-        val stream = client.open("shell:${buildRenameCommand(oldPath, newPath)}")
-        stream.close()
+    suspend fun renameItem(client: AdbClient, supportsShellV2: Boolean, oldPath: String, newPath: String) {
+        val res = client.executeShellResult(buildRenameCommand(oldPath, newPath), supportsShellV2)
+        if (!res.isSuccess) {
+            throw IOException(res.output.trim().ifBlank { "mv failed (exit ${res.exitCode})" })
+        }
     }
 
-    suspend fun deleteItem(client: AdbClient, targetPath: String) {
-        val stream = client.open("shell:${buildDeleteCommand(targetPath)}")
-        stream.close()
+    suspend fun deleteItem(client: AdbClient, supportsShellV2: Boolean, targetPath: String) {
+        val res = client.executeShellResult(buildDeleteCommand(targetPath), supportsShellV2)
+        if (!res.isSuccess) {
+            throw IOException(res.output.trim().ifBlank { "rm failed (exit ${res.exitCode})" })
+        }
     }
 }

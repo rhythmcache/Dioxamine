@@ -131,13 +131,14 @@ private fun FileManagerRoute(
         opsVm.startPendingDownload(context.applicationContext, localUri)
     }
 
-    LaunchedEffect(activeDeviceId, client, activeConn?.label) {
+    LaunchedEffect(activeDeviceId, client, activeConn?.supportsShellV2, activeConn?.label) {
         opsVm.clearPendingForDeviceChange(activeDeviceId, client)
         val bridge = if (activeDeviceId != null && client != null && activeConn != null) {
             AdbFileManagerClientBridge(
                 deviceId = activeDeviceId,
                 deviceLabel = activeConn.label,
-                client = client
+                client = client,
+                supportsShellV2 = activeConn.supportsShellV2
             )
         } else {
             null

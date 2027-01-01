@@ -50,7 +50,8 @@ internal interface FileManagerClientBridge {
 internal class AdbFileManagerClientBridge(
     override val deviceId: String,
     override val deviceLabel: String,
-    private val client: AdbClient
+    private val client: AdbClient,
+    private val supportsShellV2: Boolean
 ) : FileManagerClientBridge {
     override val clientToken: Any get() = client
 
@@ -88,15 +89,15 @@ internal class AdbFileManagerClientBridge(
     }
 
     override suspend fun createFolder(targetPath: String) {
-        FileManagerHelpers.createFolder(client, targetPath)
+        FileManagerHelpers.createFolder(client, supportsShellV2, targetPath)
     }
 
     override suspend fun renameItem(oldPath: String, newPath: String) {
-        FileManagerHelpers.renameItem(client, oldPath, newPath)
+        FileManagerHelpers.renameItem(client, supportsShellV2, oldPath, newPath)
     }
 
     override suspend fun deleteItem(targetPath: String) {
-        FileManagerHelpers.deleteItem(client, targetPath)
+        FileManagerHelpers.deleteItem(client, supportsShellV2, targetPath)
     }
 }
 
@@ -187,6 +188,14 @@ class FileManagerViewModel internal constructor(
             id = nextToastId.incrementAndGet(),
             resId = resId,
             formatArgs = formatArgs.toList(),
+            isLong = isLong
+        )
+    }
+
+    private fun emitTextToast(message: String, isLong: Boolean = true) {
+        _toastEvent.value = FileManagerToast.Text(
+            id = nextToastId.incrementAndGet(),
+            message = message,
             isLong = isLong
         )
     }
@@ -504,16 +513,22 @@ class FileManagerViewModel internal constructor(
         _uiState.update { it.copy(isOperating = true) }
         val job = vmScope.launch(ioDispatcher) {
             val target = if (state.currentPath == "/") "/$name" else "${state.currentPath}/$name"
+            var errorMsg: String? = null
             try {
                 bridge.createFolder(target)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (err: Exception) {
+                errorMsg = err.message ?: "Failed to create folder"
             }
             withContext(mainDispatcher) {
                 if (currentBridge === bridge) {
                     _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
-                    loadDirectory(state.currentPath, appContext)
+                    if (errorMsg != null) {
+                        emitTextToast(errorMsg!!)
+                    } else {
+                        loadDirectory(state.currentPath, appContext)
+                    }
                 }
             }
         }
@@ -529,16 +544,22 @@ class FileManagerViewModel internal constructor(
 
         _uiState.update { it.copy(isOperating = true) }
         val job = vmScope.launch(ioDispatcher) {
+            var errorMsg: String? = null
             try {
                 bridge.renameItem(item.path, newPath)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (err: Exception) {
+                errorMsg = err.message ?: "Failed to rename item"
             }
             withContext(mainDispatcher) {
                 if (currentBridge === bridge) {
                     _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
-                    loadDirectory(state.currentPath, appContext)
+                    if (errorMsg != null) {
+                        emitTextToast(errorMsg!!)
+                    } else {
+                        loadDirectory(state.currentPath, appContext)
+                    }
                 }
             }
         }
@@ -552,16 +573,22 @@ class FileManagerViewModel internal constructor(
 
         _uiState.update { it.copy(isOperating = true) }
         val job = vmScope.launch(ioDispatcher) {
+            var errorMsg: String? = null
             try {
                 bridge.deleteItem(item.path)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (err: Exception) {
+                errorMsg = err.message ?: "Failed to delete item"
             }
             withContext(mainDispatcher) {
                 if (currentBridge === bridge) {
                     _uiState.update { it.copy(isOperating = false, activeDialog = ActiveFileDialog.NONE) }
-                    loadDirectory(state.currentPath, appContext)
+                    if (errorMsg != null) {
+                        emitTextToast(errorMsg!!)
+                    } else {
+                        loadDirectory(state.currentPath, appContext)
+                    }
                 }
             }
         }

@@ -29,7 +29,8 @@ class FileManagerViewModelTest {
                 items = listOf(RemoteFileItem(name = "file_$deviceId.txt", path = "$path/file_$deviceId.txt", isDirectory = false, size = 100L)),
                 isDirectoryWritable = true
             )
-        }
+        },
+        private val onDelete: suspend (String) -> Unit = {}
     ) : FileManagerClientBridge {
         val shutdownCalled = AtomicBoolean(false)
         val pullCount = AtomicInteger(0)
@@ -49,7 +50,7 @@ class FileManagerViewModelTest {
 
         override suspend fun createFolder(targetPath: String) {}
         override suspend fun renameItem(oldPath: String, newPath: String) {}
-        override suspend fun deleteItem(targetPath: String) {}
+        override suspend fun deleteItem(targetPath: String) = onDelete(targetPath)
     }
 
     private fun testScope(): Pair<CoroutineScope, kotlinx.coroutines.ExecutorCoroutineDispatcher> {
@@ -112,6 +113,32 @@ class FileManagerViewModelTest {
             vm.handlePullItem("content://test/file", null)
             assertEquals(0, bridgeB.pullCount.get())
             assertEquals(0, bridgeA.pullCount.get())
+        } finally {
+            scope.cancel()
+            disp.close()
+        }
+    }
+
+    @Test
+    fun confirmDelete_shellFailure_emitsToastEvent() = runBlocking {
+        val (scope, disp) = testScope()
+        try {
+            val bridge = FakeBridge(
+                deviceId = "dev1",
+                onDelete = { throw java.io.IOException("Permission denied") }
+            )
+            val vm = FileManagerViewModel(scopeOverride = scope, ioDispatcher = disp, mainDispatcher = disp)
+            vm.updateConnection(bridge, null, scope)
+            val item = RemoteFileItem(name = "locked.txt", path = "/sdcard/locked.txt", isDirectory = false)
+            vm.openDeleteDialog(item)
+            vm.confirmDelete(null)
+
+            val wait = CountDownLatch(1)
+            disp.executor.execute { wait.countDown() }
+            wait.await(2, TimeUnit.SECONDS)
+
+            val toast = vm.toastEvent.value as FileManagerToast.Text
+            assertEquals("Permission denied", toast.message)
         } finally {
             scope.cancel()
             disp.close()
