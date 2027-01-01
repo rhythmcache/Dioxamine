@@ -1,7 +1,9 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.filemanager
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
@@ -11,11 +13,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 class FileManagerViewModelTest {
 
@@ -33,7 +36,6 @@ class FileManagerViewModelTest {
         private val onDelete: suspend (String) -> Unit = {}
     ) : FileManagerClientBridge {
         val shutdownCalled = AtomicBoolean(false)
-        val pullCount = AtomicInteger(0)
 
         override suspend fun ensureDxlsDaemon(appContext: Context?, daemonScope: CoroutineScope): Boolean = true
         override suspend fun shutdownDxlsDaemon() {
@@ -41,13 +43,6 @@ class FileManagerViewModelTest {
         }
 
         override suspend fun listDirectory(targetPath: String): DirectoryListingResult = onList(targetPath)
-
-        override suspend fun pushFile(appContext: Context?, uri: Any, remotePath: String, onProgress: (Long) -> Unit) {}
-
-        override suspend fun pullFile(appContext: Context?, remotePath: String, uri: Any, onProgress: (Long) -> Unit) {
-            pullCount.incrementAndGet()
-        }
-
         override suspend fun createFolder(targetPath: String) {}
         override suspend fun renameItem(oldPath: String, newPath: String) {}
         override suspend fun deleteItem(targetPath: String) = onDelete(targetPath)
@@ -67,11 +62,8 @@ class FileManagerViewModelTest {
             val bridgeB = FakeBridge("devB")
 
             vm.updateConnection(bridgeA, null, scope)
-            // Wait for initial load
             val waitA = CountDownLatch(1)
-            scope.coroutineContext[kotlinx.coroutines.Job]?.let {
-                disp.executor.execute { waitA.countDown() }
-            }
+            disp.executor.execute { waitA.countDown() }
             waitA.await(2, TimeUnit.SECONDS)
 
             val itemA = RemoteFileItem(name = "old.txt", path = "/sdcard/old.txt", isDirectory = false)
@@ -96,26 +88,26 @@ class FileManagerViewModelTest {
     }
 
     @Test
-    fun requestDownload_switchDeviceBeforeUriResult_doesNotPullFromNewDevice() = runBlocking {
-        val (scope, disp) = testScope()
+    fun loadDirectory_withImmediateDispatcher_completesAndClearsLoading() = runBlocking {
+        val immediateDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                block.run()
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + immediateDispatcher)
         try {
-            val vm = FileManagerViewModel(scopeOverride = scope, ioDispatcher = disp, mainDispatcher = disp)
-            val bridgeA = FakeBridge("devA")
-            val bridgeB = FakeBridge("devB")
+            val vm = FileManagerViewModel(
+                scopeOverride = scope,
+                ioDispatcher = immediateDispatcher,
+                mainDispatcher = immediateDispatcher
+            )
+            val bridge = FakeBridge("devImmediate")
+            vm.updateConnection(bridge, null, scope)
 
-            vm.updateConnection(bridgeA, null, scope)
-            val itemA = RemoteFileItem(name = "secret.txt", path = "/sdcard/secret.txt", isDirectory = false, size = 10L)
-            vm.requestDownload(itemA) {}
-
-            // Device switches while picker is open
-            vm.updateConnection(bridgeB, null, scope)
-
-            vm.handlePullItem("content://test/file", null)
-            assertEquals(0, bridgeB.pullCount.get())
-            assertEquals(0, bridgeA.pullCount.get())
+            assertFalse("Expected isLoading to be false after immediate completion", vm.uiState.value.isLoading)
+            assertTrue(vm.uiState.value.fileList.any { it.name == "file_devImmediate.txt" })
         } finally {
             scope.cancel()
-            disp.close()
         }
     }
 
@@ -125,7 +117,7 @@ class FileManagerViewModelTest {
         try {
             val bridge = FakeBridge(
                 deviceId = "dev1",
-                onDelete = { throw java.io.IOException("Permission denied") }
+                onDelete = { throw IOException("Permission denied") }
             )
             val vm = FileManagerViewModel(scopeOverride = scope, ioDispatcher = disp, mainDispatcher = disp)
             vm.updateConnection(bridge, null, scope)

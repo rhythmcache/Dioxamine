@@ -38,20 +38,13 @@ sealed interface FileTransferEvent {
     val deviceId: String
     val deviceLabel: String
 
-    data class UploadSucceeded(
+    data class UploadFinished(
         override val id: Long,
         override val deviceId: String,
         override val deviceLabel: String,
         val remoteDir: String,
-        val fileName: String
-    ) : FileTransferEvent
-
-    data class UploadFailed(
-        override val id: Long,
-        override val deviceId: String,
-        override val deviceLabel: String,
-        val fileName: String,
-        val error: String
+        val lastSucceededName: String?,
+        val failures: List<Pair<String, String>>
     ) : FileTransferEvent
 
     data class DownloadSucceeded(
@@ -67,6 +60,12 @@ sealed interface FileTransferEvent {
         override val deviceLabel: String,
         val fileName: String,
         val error: String
+    ) : FileTransferEvent
+
+    data class TransferCancelledDeviceChanged(
+        override val id: Long,
+        override val deviceId: String = "",
+        override val deviceLabel: String = ""
     ) : FileTransferEvent
 }
 
@@ -131,6 +130,8 @@ class FileManagerOperationsViewModel internal constructor(
     private var activeJob: Job? = null
     private var pendingUpload: PendingUploadRequest? = null
     private var pendingDownload: PendingDownloadRequest? = null
+    private var droppedUploadDueToDeviceChange = false
+    private var droppedDownloadDueToDeviceChange = false
 
     private val _activeTransfer = MutableStateFlow<FileTransferProgress?>(null)
     val activeTransfer: StateFlow<FileTransferProgress?> = _activeTransfer.asStateFlow()
@@ -140,12 +141,14 @@ class FileManagerOperationsViewModel internal constructor(
 
     internal fun setPendingUpload(target: FileTransferTargetHandle, remoteDir: String): Boolean {
         if (activeJob?.isActive == true) return false
+        droppedUploadDueToDeviceChange = false
         pendingUpload = PendingUploadRequest(target, remoteDir)
         return true
     }
 
     internal fun setPendingDownload(target: FileTransferTargetHandle, item: RemoteFileItem): Boolean {
         if (activeJob?.isActive == true) return false
+        droppedDownloadDueToDeviceChange = false
         pendingDownload = PendingDownloadRequest(target, item)
         return true
     }
@@ -154,10 +157,12 @@ class FileManagerOperationsViewModel internal constructor(
         val up = pendingUpload
         if (up != null && (up.target.deviceId != deviceId || up.target.clientToken !== clientToken)) {
             pendingUpload = null
+            droppedUploadDueToDeviceChange = true
         }
         val down = pendingDownload
         if (down != null && (down.target.deviceId != deviceId || down.target.clientToken !== clientToken)) {
             pendingDownload = null
+            droppedDownloadDueToDeviceChange = true
         }
     }
 
@@ -167,7 +172,17 @@ class FileManagerOperationsViewModel internal constructor(
     internal fun startPendingUploadItems(appContext: Context?, uris: List<Any>): Boolean {
         val request = pendingUpload
         pendingUpload = null
-        if (request == null || uris.isEmpty()) return false
+        val dropped = droppedUploadDueToDeviceChange
+        droppedUploadDueToDeviceChange = false
+        if (request == null) {
+            if (dropped && uris.isNotEmpty()) {
+                _latestEvent.value = FileTransferEvent.TransferCancelledDeviceChanged(
+                    id = nextEventId.incrementAndGet()
+                )
+            }
+            return false
+        }
+        if (uris.isEmpty()) return false
         if (activeJob?.isActive == true) return false
 
         val target = request.target
@@ -175,6 +190,7 @@ class FileManagerOperationsViewModel internal constructor(
 
         activeJob = operationScope.launch(ioDispatcher) {
             var lastSucceededName: String? = null
+            val failures = mutableListOf<Pair<String, String>>()
             for (uri in uris) {
                 val (fileName, fileSize) = target.resolveNameAndSize(
                     appContext,
@@ -214,31 +230,22 @@ class FileManagerOperationsViewModel internal constructor(
                     )
                     lastSucceededName = fileName
                 } catch (e: CancellationException) {
-                    operationScope.launch(mainDispatcher) { _activeTransfer.value = null }
+                    withContext(mainDispatcher) { _activeTransfer.value = null }
                     throw e
                 } catch (err: Exception) {
-                    withContext(mainDispatcher) {
-                        _activeTransfer.value = null
-                        _latestEvent.value = FileTransferEvent.UploadFailed(
-                            id = nextEventId.incrementAndGet(),
-                            deviceId = target.deviceId,
-                            deviceLabel = target.deviceLabel,
-                            fileName = fileName,
-                            error = err.message ?: ""
-                        )
-                    }
-                    return@launch
+                    failures.add(fileName to (err.message ?: ""))
                 }
             }
 
             withContext(mainDispatcher) {
                 _activeTransfer.value = null
-                _latestEvent.value = FileTransferEvent.UploadSucceeded(
+                _latestEvent.value = FileTransferEvent.UploadFinished(
                     id = nextEventId.incrementAndGet(),
                     deviceId = target.deviceId,
                     deviceLabel = target.deviceLabel,
                     remoteDir = remoteDir,
-                    fileName = lastSucceededName ?: ""
+                    lastSucceededName = lastSucceededName,
+                    failures = failures
                 )
             }
         }
@@ -251,7 +258,17 @@ class FileManagerOperationsViewModel internal constructor(
     internal fun startPendingDownloadItem(appContext: Context?, localUri: Any?): Boolean {
         val request = pendingDownload
         pendingDownload = null
-        if (request == null || localUri == null) return false
+        val dropped = droppedDownloadDueToDeviceChange
+        droppedDownloadDueToDeviceChange = false
+        if (request == null) {
+            if (dropped && localUri != null) {
+                _latestEvent.value = FileTransferEvent.TransferCancelledDeviceChanged(
+                    id = nextEventId.incrementAndGet()
+                )
+            }
+            return false
+        }
+        if (localUri == null) return false
         if (activeJob?.isActive == true) return false
 
         val target = request.target
@@ -298,7 +315,7 @@ class FileManagerOperationsViewModel internal constructor(
                     )
                 }
             } catch (e: CancellationException) {
-                operationScope.launch(mainDispatcher) { _activeTransfer.value = null }
+                withContext(mainDispatcher) { _activeTransfer.value = null }
                 throw e
             } catch (err: Exception) {
                 withContext(mainDispatcher) {

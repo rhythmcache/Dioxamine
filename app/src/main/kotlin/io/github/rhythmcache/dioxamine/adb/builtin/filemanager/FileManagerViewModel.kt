@@ -1,16 +1,15 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.filemanager
 
 import android.content.Context
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.core.Constants
-import io.github.rhythmcache.dioxamine.core.FileUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -22,18 +21,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 
-private data class PendingPushTarget(
-    val deviceId: String,
-    val clientToken: Any?,
-    val targetDir: String
-)
-
-private data class PendingDownloadTarget(
-    val item: RemoteFileItem,
-    val deviceId: String,
-    val clientToken: Any?
-)
-
 internal interface FileManagerClientBridge {
     val deviceId: String
     val deviceLabel: String
@@ -41,8 +28,6 @@ internal interface FileManagerClientBridge {
     suspend fun ensureDxlsDaemon(appContext: Context?, daemonScope: CoroutineScope): Boolean
     suspend fun shutdownDxlsDaemon()
     suspend fun listDirectory(targetPath: String): DirectoryListingResult
-    suspend fun pushFile(appContext: Context?, uri: Any, remotePath: String, onProgress: (Long) -> Unit)
-    suspend fun pullFile(appContext: Context?, remotePath: String, uri: Any, onProgress: (Long) -> Unit)
     suspend fun createFolder(targetPath: String)
     suspend fun renameItem(oldPath: String, newPath: String)
     suspend fun deleteItem(targetPath: String)
@@ -67,26 +52,6 @@ internal class AdbFileManagerClientBridge(
 
     override suspend fun listDirectory(targetPath: String): DirectoryListingResult {
         return FileManagerHelpers.listDirectory(client, targetPath)
-    }
-
-    override suspend fun pushFile(
-        appContext: Context?,
-        uri: Any,
-        remotePath: String,
-        onProgress: (Long) -> Unit
-    ) {
-        val context = requireNotNull(appContext) { "Application context is required to push file" }
-        FileManagerHelpers.pushFile(context, client, uri as Uri, remotePath, onProgress)
-    }
-
-    override suspend fun pullFile(
-        appContext: Context?,
-        remotePath: String,
-        uri: Any,
-        onProgress: (Long) -> Unit
-    ) {
-        val context = requireNotNull(appContext) { "Application context is required to pull file" }
-        FileManagerHelpers.pullFile(context, client, remotePath, uri as Uri, onProgress)
     }
 
     override suspend fun createFolder(targetPath: String) {
@@ -126,8 +91,6 @@ class FileManagerViewModel internal constructor(
     private val nextToastId = AtomicLong(0L)
     private var currentBridge: FileManagerClientBridge? = null
     private var daemonScope: CoroutineScope? = null
-    private var pendingPushTarget: PendingPushTarget? = null
-    private var pendingDownloadTarget: PendingDownloadTarget? = null
     private var loadJob: Job? = null
     private val actionJobs = mutableSetOf<Job>()
 
@@ -142,8 +105,6 @@ class FileManagerViewModel internal constructor(
 
         val previousBridge = currentBridge
         currentBridge = bridge
-        pendingPushTarget = null
-        pendingDownloadTarget = null
         loadJob?.cancel()
         loadJob = null
         actionJobs.forEach { it.cancel() }
@@ -207,7 +168,7 @@ class FileManagerViewModel internal constructor(
         loadJob?.cancel()
         _uiState.update { it.copy(isLoading = true, error = null) }
 
-        val job = vmScope.launch(ioDispatcher) {
+        val job = vmScope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
             val thisJob = currentCoroutineContext()[Job]
             try {
                 val daemonReady = bridge.ensureDxlsDaemon(appContext, scopeForDaemon)
@@ -266,6 +227,7 @@ class FileManagerViewModel internal constructor(
             }
         }
         loadJob = job
+        job.start()
     }
 
     fun toggleSearch() {
@@ -294,111 +256,6 @@ class FileManagerViewModel internal constructor(
         }
     }
 
-    fun requestPush(launchPicker: () -> Unit) {
-        val bridge = currentBridge ?: return
-        if (!_uiState.value.isDirectoryWritable) {
-            emitResourceToast(R.string.file_manager_write_denied, isLong = true)
-        } else {
-            pendingPushTarget = PendingPushTarget(
-                deviceId = bridge.deviceId,
-                clientToken = bridge.clientToken,
-                targetDir = _uiState.value.currentPath
-            )
-            launchPicker()
-        }
-    }
-
-    fun handlePushUris(uris: List<Uri>, appContext: Context) {
-        val target = pendingPushTarget
-        pendingPushTarget = null
-        val bridge = currentBridge ?: return
-        if (target == null || target.deviceId != bridge.deviceId || target.clientToken !== bridge.clientToken) {
-            return
-        }
-        if (uris.isEmpty()) return
-        val targetDir = target.targetDir
-
-        val job = vmScope.launch(ioDispatcher) {
-            for (uri in uris) {
-                val (fileName, fileSize) = FileUtils.resolveNameAndSize(
-                    appContext,
-                    uri,
-                    defaultName = "file_${System.currentTimeMillis()}"
-                )
-                val remoteDest = if (targetDir == "/") "/$fileName" else "$targetDir/$fileName"
-                val pendingItem = RemoteFileItem(
-                    name = fileName,
-                    path = remoteDest,
-                    isDirectory = false,
-                    size = fileSize,
-                    isPendingUpload = true,
-                    isUploading = true
-                )
-
-                withContext(mainDispatcher) {
-                    _uiState.update { state ->
-                        state.copy(fileList = state.fileList.filterNot { it.path == remoteDest } + pendingItem)
-                    }
-                }
-
-                try {
-                    bridge.pushFile(
-                        appContext = appContext,
-                        uri = uri,
-                        remotePath = remoteDest,
-                        onProgress = { bytesDone ->
-                            if (fileSize > 0) {
-                                val progress = (bytesDone.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
-                                vmScope.launch(mainDispatcher) {
-                                    _uiState.update { state ->
-                                        state.copy(
-                                            fileList = state.fileList.map {
-                                                if (it.path == remoteDest) it.copy(uploadProgress = progress) else it
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    )
-                    withContext(mainDispatcher) {
-                        _uiState.update { state ->
-                            state.copy(
-                                fileList = state.fileList.map {
-                                    if (it.path == remoteDest) {
-                                        it.copy(isUploading = false, isPendingUpload = false, uploadProgress = 1f)
-                                    } else {
-                                        it
-                                    }
-                                }
-                            )
-                        }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (err: Exception) {
-                    withContext(mainDispatcher) {
-                        emitResourceToast(
-                            R.string.file_manager_upload_failed,
-                            fileName,
-                            err.message ?: "",
-                            isLong = true
-                        )
-                        _uiState.update { state ->
-                            state.copy(fileList = state.fileList.filter { it.path != remoteDest })
-                        }
-                    }
-                }
-            }
-            withContext(mainDispatcher) {
-                if (currentBridge === bridge) {
-                    loadDirectory(targetDir, appContext)
-                }
-            }
-        }
-        trackActionJob(job)
-    }
-
     private fun trackActionJob(job: Job) {
         actionJobs.add(job)
         job.invokeOnCompletion {
@@ -406,94 +263,6 @@ class FileManagerViewModel internal constructor(
                 actionJobs.remove(job)
             }
         }
-    }
-
-    fun requestDownload(item: RemoteFileItem, launchPicker: (String) -> Unit) {
-        val bridge = currentBridge ?: return
-        _uiState.update { it.copy(selectedItem = item) }
-        if (item.isDirectory) {
-            emitResourceToast(R.string.file_manager_folder_download_unsupported)
-        } else {
-            pendingDownloadTarget = PendingDownloadTarget(
-                item = item,
-                deviceId = bridge.deviceId,
-                clientToken = bridge.clientToken
-            )
-            launchPicker(item.name)
-        }
-    }
-
-    fun handlePullUri(localUri: Uri?, appContext: Context) {
-        handlePullItem(localUri, appContext)
-    }
-
-    internal fun handlePullItem(localUri: Any?, appContext: Context?) {
-        val target = pendingDownloadTarget
-        pendingDownloadTarget = null
-        val bridge = currentBridge ?: return
-        if (target == null || target.deviceId != bridge.deviceId || target.clientToken !== bridge.clientToken) {
-            return
-        }
-        val item = target.item
-        if (localUri == null) return
-
-        val job = vmScope.launch(ioDispatcher) {
-            withContext(mainDispatcher) {
-                _uiState.update { state ->
-                    state.copy(
-                        fileList = state.fileList.map {
-                            if (it.path == item.path) it.copy(isDownloading = true, downloadProgress = 0f) else it
-                        }
-                    )
-                }
-            }
-
-            try {
-                bridge.pullFile(
-                    appContext = appContext,
-                    remotePath = item.path,
-                    uri = localUri,
-                    onProgress = { bytesDone ->
-                        if (item.size > 0) {
-                            val progress = (bytesDone.toFloat() / item.size.toFloat()).coerceIn(0f, 1f)
-                            vmScope.launch(mainDispatcher) {
-                                _uiState.update { state ->
-                                    state.copy(
-                                        fileList = state.fileList.map {
-                                            if (it.path == item.path) it.copy(downloadProgress = progress) else it
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                )
-                withContext(mainDispatcher) {
-                    _uiState.update { state ->
-                        state.copy(
-                            fileList = state.fileList.map {
-                                if (it.path == item.path) it.copy(isDownloading = false, downloadProgress = 1f) else it
-                            }
-                        )
-                    }
-                    emitResourceToast(R.string.file_manager_download_success, item.name)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (err: Exception) {
-                withContext(mainDispatcher) {
-                    _uiState.update { state ->
-                        state.copy(
-                            fileList = state.fileList.map {
-                                if (it.path == item.path) it.copy(isDownloading = false) else it
-                            }
-                        )
-                    }
-                    emitResourceToast(R.string.file_manager_download_failed, err.message ?: "", isLong = true)
-                }
-            }
-        }
-        trackActionJob(job)
     }
 
     fun openPropertiesDialog(item: RemoteFileItem) {
