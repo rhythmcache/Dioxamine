@@ -127,6 +127,9 @@ class ScrcpyViewModel internal constructor(
     internal var activeSession: ScrcpySessionHandle? = null
         private set
 
+    private var activeSessionDeviceKey: String? = null
+    private var activeSessionClientToken: Any? = null
+
     @Volatile private var previousTeardownJob: Job? = null
 
     internal fun onStartStopClicked(
@@ -134,6 +137,7 @@ class ScrcpyViewModel internal constructor(
         clientToken: Any?,
         config: ScrcpyConfig,
         apiLevel: Int,
+        deviceKey: String? = null,
         onValidConfig: (ScrcpyConfig) -> Unit = {}
     ) {
         dismissError()
@@ -152,11 +156,13 @@ class ScrcpyViewModel internal constructor(
                 return
             }
             onValidConfig(config)
+            activeSessionDeviceKey = deviceKey
+            activeSessionClientToken = clientToken
             if (config.videoEnabled) {
                 _sessionState.update { it.copy(isMirroring = true) }
             } else {
                 _sessionState.update { it.copy(isMirroring = true) }
-                startMirroring(null, appContext, clientToken, config, apiLevel)
+                startMirroring(null, appContext, clientToken, config, apiLevel, deviceKey)
             }
         }
     }
@@ -166,13 +172,15 @@ class ScrcpyViewModel internal constructor(
         appContext: Context?,
         clientToken: Any?,
         config: ScrcpyConfig,
-        apiLevel: Int
+        apiLevel: Int,
+        deviceKey: String? = activeSessionDeviceKey
     ) {
+        if (!_sessionState.value.isMirroring) return
         val existingSession = activeSession
-        if (existingSession != null && _sessionState.value.isMirroring) {
+        if (existingSession != null) {
             existingSession.attachSurface(holder.surface)
         } else {
-            startMirroring(holder, appContext, clientToken, config, apiLevel)
+            startMirroring(holder, appContext, clientToken, config, apiLevel, deviceKey)
         }
     }
 
@@ -185,7 +193,8 @@ class ScrcpyViewModel internal constructor(
         appContext: Context?,
         clientToken: Any?,
         config: ScrcpyConfig,
-        apiLevel: Int
+        apiLevel: Int,
+        deviceKey: String? = activeSessionDeviceKey
     ) {
         val activeClient = clientToken ?: return
         val validationErrors = config.validate(apiLevel)
@@ -201,6 +210,8 @@ class ScrcpyViewModel internal constructor(
         }
 
         val isDisplayMode = config.videoEnabled && config.videoSource != "camera"
+        activeSession?.stop()?.let { previousTeardownJob = it }
+        activeSession = null
         val session = sessionFactory.create(
             appContext = appContext,
             clientToken = activeClient,
@@ -222,6 +233,8 @@ class ScrcpyViewModel internal constructor(
             }
         )
         activeSession = session
+        activeSessionDeviceKey = deviceKey
+        activeSessionClientToken = activeClient
         _sessionState.update {
             it.copy(
                 isMirroring = true,
@@ -236,9 +249,22 @@ class ScrcpyViewModel internal constructor(
         session.start(holder)
     }
 
+    fun stopIfDeviceMismatch(deviceKey: String?, clientToken: Any?): Boolean {
+        if (!_sessionState.value.isMirroring) return false
+        val keyMismatch = activeSessionDeviceKey != null && activeSessionDeviceKey != deviceKey
+        val clientMismatch = activeSessionClientToken != null && activeSessionClientToken !== clientToken
+        if (keyMismatch || clientMismatch || deviceKey == null || clientToken == null) {
+            stopMirroring()
+            return true
+        }
+        return false
+    }
+
     fun stopMirroring() {
         activeSession?.stop()?.let { previousTeardownJob = it }
         activeSession = null
+        activeSessionDeviceKey = null
+        activeSessionClientToken = null
         _sessionState.update {
             it.copy(
                 isMirroring = false,

@@ -994,4 +994,9 @@
     <string name="settings_notif_perm_denied_warning">مجوز ارسال اعلان رد شد. وضعیت اعلان پس‌زمینه نمایش داده نخواهد شد.</string>
     <string name="plugin_force_exit_prompt">برای خروج اجباری از افزونه، یک‌بار دیگر دکمه بازگشت را بزنید</string>
     <string name="plugin_force_exit_done">از افزونه خارج شدید</string>
+    <string name="scrcpy_logs_copied">در حافظه موقت کپی شد</string>
+    <string name="scrcpy_mode_sideload">سایدلود</string>
+    <string name="scrcpy_mode_recovery">ریکاوری</string>
+    <string name="scrcpy_mode_rescue">نجات</string>
+    <string name="scrcpy_mode_this">این</string>
 </resources>

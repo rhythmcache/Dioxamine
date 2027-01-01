@@ -99,8 +99,11 @@ class ScrcpyLogViewerViewModel internal constructor(
         refreshEntries()
     }
 
-    fun startExport(): Boolean {
+    private var pendingExportAction: (suspend (uri: Any) -> Unit)? = null
+
+    fun startExport(onExportUri: suspend (uri: Any) -> Unit = {}): Boolean {
         if (_uiState.value.isExporting) return false
+        pendingExportAction = onExportUri
         _uiState.update {
             it.copy(
                 isExporting = true,
@@ -112,15 +115,17 @@ class ScrcpyLogViewerViewModel internal constructor(
         return true
     }
 
-    fun handleExportResult(hasUri: Boolean, writeZip: suspend () -> Unit) {
-        if (!hasUri) {
+    fun handleExportResult(uri: Any?) {
+        val action = pendingExportAction
+        pendingExportAction = null
+        if (uri == null || action == null) {
             _uiState.update { it.copy(isExporting = false) }
             return
         }
         vmScope.launch(mainDispatcher) {
             try {
                 withContext(ioDispatcher) {
-                    writeZip()
+                    action(uri)
                 }
                 _uiState.update { it.copy(exportSuccess = true) }
             } catch (e: CancellationException) {

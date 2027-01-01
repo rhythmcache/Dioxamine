@@ -124,4 +124,55 @@ class ScrcpyViewModelTest {
 
         vm.awaitPreviousTeardown()
     }
+
+    @Test
+    fun stopIfDeviceMismatch_stopsOnlyWhenDeviceOrClientChanges() {
+        val handle = FakeSessionHandle()
+        val vm = ScrcpyViewModel { _, _, _, _, _, _, _ -> handle }
+        val clientA = Any()
+        val clientB = Any()
+
+        vm.startMirroring(
+            holder = null,
+            appContext = null,
+            clientToken = clientA,
+            config = ScrcpyConfig(videoEnabled = false, audioEnabled = true),
+            apiLevel = 30,
+            deviceKey = "dev-a"
+        )
+        assertTrue(vm.sessionState.value.isMirroring)
+
+        assertFalse(vm.stopIfDeviceMismatch("dev-a", clientA))
+        assertTrue(vm.sessionState.value.isMirroring)
+
+        assertTrue(vm.stopIfDeviceMismatch("dev-b", clientB))
+        assertFalse(vm.sessionState.value.isMirroring)
+        assertEquals(1, handle.stopCount)
+    }
+
+    @Test
+    fun onSurfaceCreated_afterStopMirroring_doesNotStartZombieSession() {
+        var created = 0
+        val vm = ScrcpyViewModel { _, _, _, _, _, _, _ ->
+            created++
+            FakeSessionHandle()
+        }
+        val config = ScrcpyConfig(videoEnabled = true, audioEnabled = false)
+        val client = Any()
+
+        vm.onStartStopClicked(null, client, config, apiLevel = 30, deviceKey = "dev-a")
+        assertTrue(vm.sessionState.value.isMirroring)
+
+        vm.stopMirroring()
+        assertFalse(vm.sessionState.value.isMirroring)
+
+        val dummyHolder = java.lang.reflect.Proxy.newProxyInstance(
+            SurfaceHolder::class.java.classLoader,
+            arrayOf(SurfaceHolder::class.java)
+        ) { _, _, _ -> null } as SurfaceHolder
+
+        vm.onSurfaceCreated(dummyHolder, null, client, config, apiLevel = 30, deviceKey = "dev-a")
+        assertEquals(0, created)
+        assertFalse(vm.sessionState.value.isMirroring)
+    }
 }

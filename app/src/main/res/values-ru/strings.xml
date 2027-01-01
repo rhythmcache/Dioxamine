@@ -1003,4 +1003,9 @@
     <string name="settings_notif_perm_denied_warning">Разрешение на отправку уведомлений отклонено. Фоновый статус не будет отображаться.</string>
     <string name="plugin_force_exit_prompt">Нажмите «Назад» еще раз для принудительного выхода из плагина</string>
     <string name="plugin_force_exit_done">Плагин закрыт</string>
+    <string name="scrcpy_logs_copied">Скопировано в буфер обмена</string>
+    <string name="scrcpy_mode_sideload">Sideload</string>
+    <string name="scrcpy_mode_recovery">Recovery</string>
+    <string name="scrcpy_mode_rescue">Rescue</string>
+    <string name="scrcpy_mode_this">этом</string>
 </resources>

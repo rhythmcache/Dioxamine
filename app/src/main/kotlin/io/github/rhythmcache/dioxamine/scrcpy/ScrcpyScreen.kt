@@ -87,14 +87,18 @@ private fun ScrcpyRoute(
         screenVm.ensureCustomOptionsLoaded(context.applicationContext)
     }
 
-    LaunchedEffect(isDeviceConnected, deviceKey, supportsCamera, supportsVirtual) {
+    LaunchedEffect(isDeviceConnected, deviceKey, client, supportsCamera, supportsVirtual) {
+        if (scrcpyVm.stopIfDeviceMismatch(deviceKey, client)) {
+            screenVm.setFullScreen(false)
+        }
+        val currentSessionState = scrcpyVm.sessionState.value
         screenVm.syncConnectionState(
             isDeviceConnected = isDeviceConnected,
             deviceKey = deviceKey,
             supportsCamera = supportsCamera,
             supportsVirtual = supportsVirtual,
-            isMirroring = sessionUiState.isMirroring,
-            activeSessionConfig = sessionUiState.activeSessionConfig,
+            isMirroring = currentSessionState.isMirroring,
+            activeSessionConfig = currentSessionState.activeSessionConfig,
             appContext = context.applicationContext
         ) { nav, touchpad, keyboard ->
             scrcpyVm.applyOverlayFlags(nav, touchpad, keyboard)
@@ -143,10 +147,10 @@ private fun ScrcpyRoute(
 
     val isModeSupported = activeConn == null || activeConn.mode !in setOf(AdbDeviceMode.SIDELOAD, AdbDeviceMode.RECOVERY, AdbDeviceMode.RESCUE)
     val unsupportedModeName = when (activeConn?.mode) {
-        AdbDeviceMode.SIDELOAD -> "Sideload"
-        AdbDeviceMode.RECOVERY -> "Recovery"
-        AdbDeviceMode.RESCUE -> "Rescue"
-        else -> "this"
+        AdbDeviceMode.SIDELOAD -> stringResource(R.string.scrcpy_mode_sideload)
+        AdbDeviceMode.RECOVERY -> stringResource(R.string.scrcpy_mode_recovery)
+        AdbDeviceMode.RESCUE -> stringResource(R.string.scrcpy_mode_rescue)
+        else -> stringResource(R.string.scrcpy_mode_this)
     }
 
     val canRecord = (config.videoEnabled || config.audioEnabled) &&
@@ -256,6 +260,7 @@ private fun ScrcpyRoute(
                         clientToken = currentClient,
                         config = cfg,
                         apiLevel = currentApiLevel,
+                        deviceKey = currentDeviceKey,
                         onValidConfig = { validCfg ->
                             screenVm.saveConfigIfRemembered(context.applicationContext, currentDeviceKey, validCfg)
                         }
@@ -342,7 +347,14 @@ private fun ScrcpyRoute(
                 }
             },
             onSurfaceCreated = { holder ->
-                scrcpyVm.onSurfaceCreated(holder, context.applicationContext, currentClient, currentConfig, currentApiLevel)
+                scrcpyVm.onSurfaceCreated(
+                    holder = holder,
+                    appContext = context.applicationContext,
+                    clientToken = currentClient,
+                    config = currentConfig,
+                    apiLevel = currentApiLevel,
+                    deviceKey = currentDeviceKey
+                )
             },
             onSurfaceDestroyed = scrcpyVm::onSurfaceDestroyed
         )

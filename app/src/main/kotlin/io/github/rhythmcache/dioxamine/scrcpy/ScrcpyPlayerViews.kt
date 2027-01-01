@@ -190,18 +190,19 @@ internal fun ScrcpyVideoPlayer(
             return
         }
 
+        val appContext = context.applicationContext
         val handler = Handler(Looper.getMainLooper())
         try {
             PixelCopy.request(sv, bitmap, { copyResult ->
                 if (copyResult == PixelCopy.SUCCESS) {
-                    RecordingsManager.ioScope.launch {
+                    val job = coroutineScope.launch(Dispatchers.IO) {
                         try {
-                            val savedFile = RecordingsManager.saveScreenshot(context, bitmap)
+                            val savedFile = RecordingsManager.saveScreenshot(appContext, bitmap)
                             withContext(Dispatchers.Main) {
                                 if (savedFile != null) {
-                                    Toast.makeText(context, R.string.scrcpy_screenshot_saved, Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(appContext, R.string.scrcpy_screenshot_saved, Toast.LENGTH_SHORT).show()
                                 } else {
-                                    Toast.makeText(context, R.string.scrcpy_screenshot_failed, Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(appContext, R.string.scrcpy_screenshot_failed, Toast.LENGTH_SHORT).show()
                                 }
                             }
                         } catch (e: CancellationException) {
@@ -210,15 +211,18 @@ internal fun ScrcpyVideoPlayer(
                         } catch (e: Exception) {
                             AppLogger.e("SCRCPY_CLIENT", "Failed to save screenshot: ${e.message}", e)
                             withContext(Dispatchers.Main) {
-                                Toast.makeText(context, R.string.scrcpy_screenshot_failed, Toast.LENGTH_SHORT).show()
+                                Toast.makeText(appContext, R.string.scrcpy_screenshot_failed, Toast.LENGTH_SHORT).show()
                             }
                         } finally {
                             bitmap.recycle()
                         }
                     }
+                    if (job.isCancelled) {
+                        bitmap.recycle()
+                    }
                 } else {
                     bitmap.recycle()
-                    Toast.makeText(context, R.string.scrcpy_screenshot_failed, Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appContext, R.string.scrcpy_screenshot_failed, Toast.LENGTH_SHORT).show()
                 }
             }, handler)
         } catch (e: Exception) {

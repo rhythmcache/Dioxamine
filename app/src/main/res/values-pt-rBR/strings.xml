@@ -1001,4 +1001,9 @@
     <string name="settings_notif_perm_denied_warning">Permissão de notificação negada. A notificação de status em segundo plano não estará visível.</string>
     <string name="plugin_force_exit_prompt">Pressione voltar mais uma vez para forçar a saída do plugin</string>
     <string name="plugin_force_exit_done">Plug-in encerrado</string>
+    <string name="scrcpy_logs_copied">Copiado para a área de transferência</string>
+    <string name="scrcpy_mode_sideload">Sideload</string>
+    <string name="scrcpy_mode_recovery">Recovery</string>
+    <string name="scrcpy_mode_rescue">Rescue</string>
+    <string name="scrcpy_mode_this">este</string>
 </resources>

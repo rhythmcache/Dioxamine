@@ -1000,4 +1000,9 @@
     <string name="settings_notif_perm_denied_warning">通知权限已被拒绝，将无法看到后台状态通知。</string>
     <string name="plugin_force_exit_prompt">再按一次返回键强制退出插件</string>
     <string name="plugin_force_exit_done">已退出插件</string>
+    <string name="scrcpy_logs_copied">已复制到剪贴板</string>
+    <string name="scrcpy_mode_sideload">Sideload</string>
+    <string name="scrcpy_mode_recovery">Recovery</string>
+    <string name="scrcpy_mode_rescue">Rescue</string>
+    <string name="scrcpy_mode_this">当前</string>
 </resources>

@@ -994,4 +994,9 @@
     <string name="settings_notif_perm_denied_warning">Se ha denegado el permiso de notificaciones. No se mostrará la notificación de estado en segundo plano.</string>
     <string name="plugin_force_exit_prompt">Pulsa atrás otra vez para forzar la salida del plugin</string>
     <string name="plugin_force_exit_done">Se ha cerrado el plugin</string>
+    <string name="scrcpy_logs_copied">Copiado al portapapeles</string>
+    <string name="scrcpy_mode_sideload">Sideload</string>
+    <string name="scrcpy_mode_recovery">Recovery</string>
+    <string name="scrcpy_mode_rescue">Rescue</string>
+    <string name="scrcpy_mode_this">este</string>
 </resources>

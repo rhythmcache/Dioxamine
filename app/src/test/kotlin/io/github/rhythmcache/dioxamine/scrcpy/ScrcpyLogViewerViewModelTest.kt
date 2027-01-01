@@ -72,21 +72,26 @@ class ScrcpyLogViewerViewModelTest {
 
             assertTrue(vm.startExport())
             assertTrue(vm.uiState.value.isExporting)
-            vm.handleExportResult(hasUri = false) {}
+            vm.handleExportResult(uri = null)
             assertFalse(vm.uiState.value.isExporting)
             assertFalse(vm.uiState.value.exportSuccess)
 
-            assertTrue(vm.startExport())
-            vm.handleExportResult(hasUri = true) {}
+            var exportedLabel: String? = null
+            var currentLabel = "device-a"
+            val captured = currentLabel
+            assertTrue(vm.startExport { exportedLabel = captured })
+            currentLabel = "device-b"
+            vm.handleExportResult(uri = "content://logs.zip")
             val done1 = CountDownLatch(1)
             disp.executor.execute { done1.countDown() }
             done1.await(2, TimeUnit.SECONDS)
+            assertEquals("device-a", exportedLabel)
             assertFalse(vm.uiState.value.isExporting)
             assertTrue(vm.uiState.value.exportSuccess)
             assertNull(vm.uiState.value.exportError)
 
-            assertTrue(vm.startExport())
-            vm.handleExportResult(hasUri = true) { throw IOException("disk full") }
+            assertTrue(vm.startExport { throw IOException("disk full") })
+            vm.handleExportResult(uri = "content://logs.zip")
             val done2 = CountDownLatch(1)
             disp.executor.execute { done2.countDown() }
             done2.await(2, TimeUnit.SECONDS)

@@ -95,18 +95,17 @@ private fun ScrcpyLogViewerRoute(
         }.getOrDefault(FontFamily.Monospace)
     }
 
+    val appContext = context.applicationContext
     val clipboardManager = remember(context) {
         context.getSystemService(ClipboardManager::class.java)
     }
     val createDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? ->
-        logVm.handleExportResult(hasUri = uri != null) {
-            writeLogsZipToUri(context.applicationContext, uri!!, currentActiveConn, currentConfig)
-        }
+        logVm.handleExportResult(uri)
     }
 
-    val actions = remember(logVm, clipboardManager) {
+    val actions = remember(logVm, clipboardManager, appContext) {
         ScrcpyLogViewerActions(
             onSelectChip = logVm::selectChip,
             onCopyLogs = {
@@ -117,7 +116,12 @@ private fun ScrcpyLogViewerRoute(
             },
             onClearLogs = logVm::clearLogs,
             onExportLogs = {
-                if (logVm.startExport()) {
+                val exportConn = currentActiveConn
+                val exportConfig = currentConfig
+                val started = logVm.startExport { uri ->
+                    writeLogsZipToUri(appContext, uri as Uri, exportConn, exportConfig)
+                }
+                if (started) {
                     val filename = "scrcpy_logs_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.zip"
                     createDocumentLauncher.launch(filename)
                 }
@@ -215,7 +219,7 @@ internal fun ScrcpyLogViewerContent(
         }
         if (state.copySuccess) {
             Text(
-                "Copied to clipboard",
+                stringResource(R.string.scrcpy_logs_copied),
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp)
@@ -230,7 +234,7 @@ internal fun ScrcpyLogViewerContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    "No logs yet",
+                    stringResource(R.string.scrcpy_logs_empty),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium
                 )

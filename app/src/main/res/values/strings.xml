@@ -1006,4 +1006,9 @@
     <string name="plugin_force_exit_prompt">Press back once more to force exit plugin</string>
     <string name="plugin_force_exit_done">Exited plugin</string>
     <string name="remote_control_text_failed">The device did not accept this text. Only basic Latin characters are supported here.</string>
+    <string name="scrcpy_logs_copied">Copied to clipboard</string>
+    <string name="scrcpy_mode_sideload">Sideload</string>
+    <string name="scrcpy_mode_recovery">Recovery</string>
+    <string name="scrcpy_mode_rescue">Rescue</string>
+    <string name="scrcpy_mode_this">this</string>
 </resources>

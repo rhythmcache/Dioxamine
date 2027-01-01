@@ -134,9 +134,18 @@ class ScrcpyRecordingsViewModel internal constructor(
     fun handleExportResult(appContext: Context?, uri: Any?) {
         val file = pendingExportFile
         pendingExportFile = null
-        if (uri != null && file != null) {
-            val success = bridge.exportRecording(appContext, file, uri)
-            emitToast(if (success) R.string.scrcpy_recording_exported else R.string.scrcpy_recording_export_failed)
+        if (uri == null || file == null) return
+        vmScope.launch(mainDispatcher) {
+            try {
+                val success = withContext(ioDispatcher) {
+                    bridge.exportRecording(appContext, file, uri)
+                }
+                emitToast(if (success) R.string.scrcpy_recording_exported else R.string.scrcpy_recording_export_failed)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emitToast(R.string.scrcpy_recording_export_failed)
+            }
         }
     }
 
@@ -150,11 +159,23 @@ class ScrcpyRecordingsViewModel internal constructor(
 
     fun confirmDelete(appContext: Context?) {
         val file = _uiState.value.fileToDelete ?: return
-        val success = bridge.deleteRecording(file)
-        if (success) {
-            emitToast(R.string.scrcpy_recording_deleted)
-        }
         _uiState.update { it.copy(fileToDelete = null) }
-        refresh(appContext)
+        vmScope.launch(mainDispatcher) {
+            try {
+                val success = withContext(ioDispatcher) {
+                    bridge.deleteRecording(file)
+                }
+                if (success) {
+                    emitToast(R.string.scrcpy_recording_deleted)
+                }
+                val list = withContext(ioDispatcher) {
+                    bridge.listRecordings(appContext)
+                }
+                _uiState.update { it.copy(recordings = list) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+        }
     }
 }

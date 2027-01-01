@@ -993,4 +993,9 @@
     <string name="settings_notif_perm_denied_warning">सूचना अनुमति अस्वीकृत। बैकग्राउंड स्थिति सूचना दिखाई नहीं देगी।</string>
     <string name="plugin_force_exit_prompt">प्लगइन से जबरन बाहर निकलने के लिए एक बार फिर बैक दबाएं</string>
     <string name="plugin_force_exit_done">प्लगइन से बाहर निकल गए</string>
+    <string name="scrcpy_logs_copied">क्लिपबोर्ड पर कॉपी किया गया</string>
+    <string name="scrcpy_mode_sideload">साइडलोड</string>
+    <string name="scrcpy_mode_recovery">रिकवरी</string>
+    <string name="scrcpy_mode_rescue">रेस्क्यू</string>
+    <string name="scrcpy_mode_this">इस</string>
 </resources>

@@ -93,11 +93,17 @@ class ScrcpyRecordingsViewModelTest {
             assertEquals("image/png", launchedMime)
 
             vm.handleExportResult(null, "content://out")
+            val wait1 = CountDownLatch(1)
+            disp.executor.execute { wait1.countDown() }
+            wait1.await(2, TimeUnit.SECONDS)
             assertEquals(R.string.scrcpy_recording_exported, (vm.toastEvent.value as ScrcpyRecordingsToast.Resource).resId)
 
             bridge.exportResult = false
             vm.requestExport(item) { _, _ -> }
             vm.handleExportResult(null, "content://out")
+            val wait2 = CountDownLatch(1)
+            disp.executor.execute { wait2.countDown() }
+            wait2.await(2, TimeUnit.SECONDS)
             assertEquals(R.string.scrcpy_recording_export_failed, (vm.toastEvent.value as ScrcpyRecordingsToast.Resource).resId)
         } finally {
             scope.cancel()

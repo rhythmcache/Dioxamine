@@ -994,4 +994,9 @@
     <string name="settings_notif_perm_denied_warning">Benachrichtigungsberechtigung verweigert. Die Hintergrundstatus-Benachrichtigung ist nicht sichtbar.</string>
     <string name="plugin_force_exit_prompt">Erneut Zurück drücken, um das Beenden des Plugins zu erzwingen</string>
     <string name="plugin_force_exit_done">Plugin beendet</string>
+    <string name="scrcpy_logs_copied">In die Zwischenablage kopiert</string>
+    <string name="scrcpy_mode_sideload">Sideload</string>
+    <string name="scrcpy_mode_recovery">Recovery</string>
+    <string name="scrcpy_mode_rescue">Rescue</string>
+    <string name="scrcpy_mode_this">diesem</string>
 </resources>
