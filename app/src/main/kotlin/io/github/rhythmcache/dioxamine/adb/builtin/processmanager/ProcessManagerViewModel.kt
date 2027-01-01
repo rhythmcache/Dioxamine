@@ -235,30 +235,31 @@ class ProcessManagerViewModel(
                     )
                 }
 
-                // Lazy load icons for apps, cancelling any prior icon job
-                iconJob?.cancel()
-                iconJob = launch(Dispatchers.IO) {
-                    val appsNeedingIcons = procs.filter {
-                        it.packageName.isNotBlank() && !iconMap.containsKey(it.packageName)
-                    }.distinctBy { it.packageName }
+                // Lazy load icons for apps on viewModelScope so icon loading doesn't keep refreshJob active
+                val appsNeedingIcons = procs.filter {
+                    it.packageName.isNotBlank() && !iconMap.containsKey(it.packageName)
+                }.distinctBy { it.packageName }
 
-                    for (app in appsNeedingIcons) {
-                        if (!isActive) break
-                        val iconBytes = runCatching { pClient.fetchIcon(app.packageName) }.getOrNull()
-                        if (!isActive) break
-                        val bitmap = if (iconBytes != null && iconBytes.isNotEmpty()) {
-                            runCatching {
-                                BitmapFactory.decodeByteArray(iconBytes, 0, iconBytes.size)?.asImageBitmap()
-                            }.getOrNull()
-                        } else {
-                            null
-                        }
-                        if (!isActive) break
-                        if (bitmap != null || iconBytes == null || iconBytes.isEmpty()) {
-                            withContext(Dispatchers.Main) {
-                                iconMap[app.packageName] = bitmap
-                                val snapshot = HashMap(iconMap)
-                                _uiState.update { it.copy(iconCache = snapshot) }
+                if (appsNeedingIcons.isNotEmpty() && iconJob?.isActive != true) {
+                    iconJob = viewModelScope.launch(Dispatchers.IO) {
+                        for (app in appsNeedingIcons) {
+                            if (!isActive) break
+                            val iconBytes = runCatching { pClient.fetchIcon(app.packageName) }.getOrNull()
+                            if (!isActive) break
+                            val bitmap = if (iconBytes != null && iconBytes.isNotEmpty()) {
+                                runCatching {
+                                    BitmapFactory.decodeByteArray(iconBytes, 0, iconBytes.size)?.asImageBitmap()
+                                }.getOrNull()
+                            } else {
+                                null
+                            }
+                            if (!isActive) break
+                            if (bitmap != null || iconBytes == null || iconBytes.isEmpty()) {
+                                withContext(Dispatchers.Main) {
+                                    iconMap[app.packageName] = bitmap
+                                    val snapshot = HashMap(iconMap)
+                                    _uiState.update { it.copy(iconCache = snapshot) }
+                                }
                             }
                         }
                     }
