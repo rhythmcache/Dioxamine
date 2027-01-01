@@ -3,12 +3,10 @@ package io.github.rhythmcache.dioxamine.scrcpy
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContract
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -29,10 +27,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.dioxamine.R
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -56,62 +56,94 @@ fun ScrcpyRecordingsViewer(
     modifier: Modifier = Modifier,
     isRecording: Boolean = false
 ) {
+    val screenOwner = rememberViewModelStoreOwner()
+    CompositionLocalProvider(LocalViewModelStoreOwner provides screenOwner) {
+        ScrcpyRecordingsRoute(
+            modifier = modifier,
+            isRecording = isRecording
+        )
+    }
+}
+
+@Composable
+private fun ScrcpyRecordingsRoute(
+    modifier: Modifier = Modifier,
+    isRecording: Boolean
+) {
     val context = LocalContext.current
-    var refreshKey by remember { mutableStateOf(0) }
-    var recordings by remember { mutableStateOf<List<RecordingInfo>>(emptyList()) }
-    var fileToDelete by remember { mutableStateOf<File?>(null) }
-    var fileToExport by remember { mutableStateOf<File?>(null) }
+    val recVm: ScrcpyRecordingsViewModel = viewModel()
+    val uiState by recVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val toastEvent by recVm.toastEvent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
 
-    val dateFormat = remember { SimpleDateFormat("MMM d, yyyy \u2022 h:mm a", Locale.getDefault()) }
+    LaunchedEffect(isRecording) {
+        recVm.refresh(context.applicationContext)
+    }
 
-    LaunchedEffect(refreshKey, isRecording) {
-        recordings = withContext(Dispatchers.IO) {
-            RecordingsManager.listRecordings(context)
+    LaunchedEffect(toastEvent) {
+        val event = toastEvent ?: return@LaunchedEffect
+        when (event) {
+            is ScrcpyRecordingsToast.Resource -> {
+                Toast.makeText(context, context.getString(event.resId), Toast.LENGTH_SHORT).show()
+            }
         }
+        recVm.consumeToast(event.id)
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
         contract = remember { CreateDocumentWithMimeTypeContract() }
     ) { uri: Uri? ->
-        if (uri != null && fileToExport != null) {
-            val success = RecordingsManager.exportRecording(context, fileToExport!!, uri)
-            if (success) {
-                Toast.makeText(context, context.getString(R.string.scrcpy_recording_exported), Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, context.getString(R.string.scrcpy_recording_export_failed), Toast.LENGTH_SHORT).show()
-            }
-            fileToExport = null
-        }
+        recVm.handleExportResult(context.applicationContext, uri)
     }
 
-    if (fileToDelete != null) {
+    val actions = remember(recVm, context) {
+        ScrcpyRecordingsActions(
+            onOpenRecording = { recording -> RecordingsManager.openRecording(context, recording.file) },
+            onExportRecording = { recording ->
+                recVm.requestExport(recording) { fileName, mimeType ->
+                    exportLauncher.launch(fileName to mimeType)
+                }
+            },
+            onRequestDeleteRecording = recVm::requestDelete,
+            onConfirmDeleteRecording = { recVm.confirmDelete(context.applicationContext) },
+            onDismissDeleteDialog = recVm::dismissDeleteDialog,
+            onEnsureThumbnail = recVm::ensureThumbnailLoaded
+        )
+    }
+
+    ScrcpyRecordingsContent(
+        modifier = modifier,
+        state = uiState,
+        actions = actions
+    )
+}
+
+@Composable
+internal fun ScrcpyRecordingsContent(
+    modifier: Modifier = Modifier,
+    state: ScrcpyRecordingsUiState,
+    actions: ScrcpyRecordingsActions
+) {
+    val dateFormat = remember { SimpleDateFormat("MMM d, yyyy \u2022 h:mm a", Locale.getDefault()) }
+
+    if (state.fileToDelete != null) {
         AlertDialog(
-            onDismissRequest = { fileToDelete = null },
+            onDismissRequest = actions.onDismissDeleteDialog,
             title = { Text(stringResource(R.string.scrcpy_recording_delete_confirm)) },
             text = { Text(stringResource(R.string.scrcpy_recording_delete_confirm_msg)) },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        val success = RecordingsManager.deleteRecording(fileToDelete!!)
-                        if (success) {
-                            Toast.makeText(context, context.getString(R.string.scrcpy_recording_deleted), Toast.LENGTH_SHORT).show()
-                        }
-                        fileToDelete = null
-                        refreshKey++
-                    }
-                ) {
+                TextButton(onClick = actions.onConfirmDeleteRecording) {
                     Text(stringResource(R.string.btn_delete))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { fileToDelete = null }) {
+                TextButton(onClick = actions.onDismissDeleteDialog) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             }
         )
     }
 
-    if (recordings.isEmpty()) {
+    if (state.recordings.isEmpty()) {
         Box(
             modifier = modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
@@ -145,18 +177,19 @@ fun ScrcpyRecordingsViewer(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(recordings, key = { it.file.absolutePath }) { recording ->
+            items(state.recordings, key = { it.file.absolutePath }) { recording ->
+                val key = recording.file.absolutePath
+                LaunchedEffect(key) {
+                    actions.onEnsureThumbnail(recording)
+                }
                 RecordingCard(
                     recording = recording,
+                    thumbnail = state.thumbnails[key],
+                    thumbnailLoaded = key in state.loadedThumbnails,
                     dateFormat = dateFormat,
-                    onOpen = { RecordingsManager.openRecording(context, it.file) },
-                    onExport = {
-                        fileToExport = it.file
-                        val isImage = it.file.extension.equals("png", ignoreCase = true)
-                        val mimeType = if (isImage) "image/png" else "video/mp4"
-                        exportLauncher.launch(it.name to mimeType)
-                    },
-                    onDelete = { fileToDelete = it.file }
+                    onOpen = { actions.onOpenRecording(recording) },
+                    onExport = { actions.onExportRecording(recording) },
+                    onDelete = { actions.onRequestDeleteRecording(recording) }
                 )
             }
         }
@@ -166,25 +199,17 @@ fun ScrcpyRecordingsViewer(
 @Composable
 private fun RecordingCard(
     recording: RecordingInfo,
+    thumbnail: android.graphics.Bitmap?,
+    thumbnailLoaded: Boolean,
     dateFormat: SimpleDateFormat,
-    onOpen: (RecordingInfo) -> Unit,
-    onExport: (RecordingInfo) -> Unit,
-    onDelete: (RecordingInfo) -> Unit
+    onOpen: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
 ) {
-    var thumbnail by remember(recording.file) { mutableStateOf<Bitmap?>(null) }
-    var thumbnailLoaded by remember(recording.file) { mutableStateOf(false) }
-
-    LaunchedEffect(recording.file) {
-        thumbnail = withContext(Dispatchers.IO) {
-            RecordingsManager.getRecordingThumbnail(recording.file)
-        }
-        thumbnailLoaded = true
-    }
-
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onOpen(recording) },
+            .clickable(onClick = onOpen),
         shape = RoundedCornerShape(12.dp)
     ) {
         Column {
@@ -196,7 +221,7 @@ private fun RecordingCard(
             ) {
                 if (thumbnail != null) {
                     Image(
-                        bitmap = thumbnail!!.asImageBitmap(),
+                        bitmap = thumbnail.asImageBitmap(),
                         contentDescription = null,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
@@ -260,14 +285,14 @@ private fun RecordingCard(
                     )
                 }
 
-                IconButton(onClick = { onExport(recording) }) {
+                IconButton(onClick = onExport) {
                     Icon(
                         imageVector = Icons.Filled.Share,
                         contentDescription = stringResource(R.string.btn_export),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = { onDelete(recording) }) {
+                IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Filled.Delete,
                         contentDescription = stringResource(R.string.btn_delete),
