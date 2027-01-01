@@ -1,5 +1,6 @@
 package io.github.rhythmcache.dioxamine.fastboot
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -8,6 +9,8 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -15,97 +18,146 @@ import androidx.compose.ui.unit.dp
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.fastboot.FastbootClient
 
-private data class RebootOption(
+@Immutable
+data class FastbootRebootOptionUi(
+    val id: String,
     val icon: ImageVector,
-    val titleRes: Int,
-    val descriptionRes: Int,
-    val onSelect: (FastbootViewModel) -> Unit,
+    @StringRes val titleRes: Int,
+    @StringRes val descriptionRes: Int,
 )
 
-private val rebootOptions = listOf(
-    RebootOption(
+@Immutable
+data class FastbootLockOptionUi(
+    val id: String,
+    val icon: ImageVector,
+    @StringRes val titleRes: Int,
+    val description: String,
+)
+
+@Immutable
+data class FastbootRebootUiState(
+    val isBusy: Boolean = false,
+    val lastOperationStatus: OperationStatus = OperationStatus.Idle,
+    val options: List<FastbootRebootOptionUi> = emptyList(),
+)
+
+@Immutable
+data class FastbootRebootActions(
+    val onBack: () -> Unit,
+    val onDismissStatus: () -> Unit,
+    val onSelectOption: (FastbootRebootOptionUi) -> Unit,
+)
+
+@Immutable
+data class FastbootLockUiState(
+    val isBusy: Boolean = false,
+    val lastOperationStatus: OperationStatus = OperationStatus.Idle,
+    val options: List<FastbootLockOptionUi> = emptyList(),
+)
+
+@Immutable
+data class FastbootLockActions(
+    val onBack: () -> Unit,
+    val onDismissStatus: () -> Unit,
+    val onSelectOption: (FastbootLockOptionUi) -> Unit,
+)
+
+private val rebootOptionItems = listOf(
+    FastbootRebootOptionUi(
+        id = "system",
         icon = Icons.Filled.RestartAlt,
         titleRes = R.string.fastboot_reboot_system_title,
         descriptionRes = R.string.fastboot_reboot_system_desc,
-        onSelect = { it.reboot(FastbootClient.RebootTarget.SYSTEM) },
     ),
-    RebootOption(
+    FastbootRebootOptionUi(
+        id = "bootloader",
         icon = Icons.Filled.SettingsApplications,
         titleRes = R.string.fastboot_reboot_bootloader_title,
         descriptionRes = R.string.fastboot_reboot_bootloader_desc,
-        onSelect = { it.reboot(FastbootClient.RebootTarget.BOOTLOADER) },
     ),
-    RebootOption(
+    FastbootRebootOptionUi(
+        id = "recovery",
         icon = Icons.Filled.Build,
         titleRes = R.string.fastboot_reboot_recovery_title,
         descriptionRes = R.string.fastboot_reboot_recovery_desc,
-        onSelect = { it.reboot(FastbootClient.RebootTarget.RECOVERY) },
     ),
-    RebootOption(
+    FastbootRebootOptionUi(
+        id = "fastboot",
         icon = Icons.Filled.Bolt,
         titleRes = R.string.fastboot_reboot_fastboot_title,
         descriptionRes = R.string.fastboot_reboot_fastboot_desc,
-        onSelect = { it.reboot(FastbootClient.RebootTarget.FASTBOOT) },
     ),
-    RebootOption(
+    FastbootRebootOptionUi(
+        id = "continue",
         icon = Icons.Filled.PlayArrow,
         titleRes = R.string.fastboot_continue_boot_title,
         descriptionRes = R.string.fastboot_continue_boot_desc,
-        onSelect = { it.continueBoot() },
     ),
-    RebootOption(
+    FastbootRebootOptionUi(
+        id = "shutdown",
         icon = Icons.Filled.PowerSettingsNew,
         titleRes = R.string.fastboot_shutdown_title,
         descriptionRes = R.string.fastboot_shutdown_desc,
-        onSelect = { it.shutdown() },
     ),
 )
 
-private data class LockOption(
-    val icon: ImageVector,
-    val titleRes: Int,
-    val description: String,
-    val onSelect: (FastbootViewModel) -> Unit,
-)
-
-private val lockOptions = listOf(
-    LockOption(Icons.Filled.LockOpen, R.string.fastboot_unlock_bootloader_title, "flashing unlock") {
-        it.setLockMode(FastbootClient.LockMode.UNLOCK)
-    },
-    LockOption(Icons.Filled.Lock, R.string.fastboot_lock_bootloader_title, "flashing lock") {
-        it.setLockMode(FastbootClient.LockMode.LOCK)
-    },
-    LockOption(Icons.Filled.LockOpen, R.string.fastboot_unlock_critical_title, "flashing unlock_critical") {
-        it.setLockMode(FastbootClient.LockMode.UNLOCK_CRITICAL)
-    },
-    LockOption(Icons.Filled.Lock, R.string.fastboot_lock_critical_title, "flashing lock_critical") {
-        it.setLockMode(FastbootClient.LockMode.LOCK_CRITICAL)
-    },
-    LockOption(Icons.AutoMirrored.Filled.HelpOutline, R.string.fastboot_check_unlock_title, "flashing get_unlock_ability") {
-        it.getUnlockAbility()
-    },
+private val lockOptionItems = listOf(
+    FastbootLockOptionUi("unlock", Icons.Filled.LockOpen, R.string.fastboot_unlock_bootloader_title, "flashing unlock"),
+    FastbootLockOptionUi("lock", Icons.Filled.Lock, R.string.fastboot_lock_bootloader_title, "flashing lock"),
+    FastbootLockOptionUi("unlock_critical", Icons.Filled.LockOpen, R.string.fastboot_unlock_critical_title, "flashing unlock_critical"),
+    FastbootLockOptionUi("lock_critical", Icons.Filled.Lock, R.string.fastboot_lock_critical_title, "flashing lock_critical"),
+    FastbootLockOptionUi("get_unlock_ability", Icons.AutoMirrored.Filled.HelpOutline, R.string.fastboot_check_unlock_title, "flashing get_unlock_ability"),
 )
 
 @Composable
 fun RebootScreen(vm: FastbootViewModel, onBack: () -> Unit) {
+    val state = FastbootRebootUiState(
+        isBusy = vm.isBusy,
+        lastOperationStatus = vm.lastOperationStatus,
+        options = rebootOptionItems,
+    )
+    val actions = remember(vm, onBack) {
+        FastbootRebootActions(
+            onBack = onBack,
+            onDismissStatus = vm::clearOperationStatus,
+            onSelectOption = { option ->
+                when (option.id) {
+                    "system" -> vm.reboot(FastbootClient.RebootTarget.SYSTEM)
+                    "bootloader" -> vm.reboot(FastbootClient.RebootTarget.BOOTLOADER)
+                    "recovery" -> vm.reboot(FastbootClient.RebootTarget.RECOVERY)
+                    "fastboot" -> vm.reboot(FastbootClient.RebootTarget.FASTBOOT)
+                    "continue" -> vm.continueBoot()
+                    "shutdown" -> vm.shutdown()
+                }
+            },
+        )
+    }
+    FastbootRebootContent(state = state, actions = actions)
+}
+
+@Composable
+internal fun FastbootRebootContent(
+    state: FastbootRebootUiState,
+    actions: FastbootRebootActions,
+) {
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        FastbootDetailHeader(title = stringResource(R.string.fastboot_reboot_title), onBack = onBack)
+        FastbootDetailHeader(title = stringResource(R.string.fastboot_reboot_title), onBack = actions.onBack)
         Spacer(modifier = Modifier.height(8.dp))
 
         OperationStatusCard(
-            status = vm.lastOperationStatus,
-            onDismiss = { vm.clearOperationStatus() },
+            status = state.lastOperationStatus,
+            onDismiss = actions.onDismissStatus,
             modifier = Modifier.padding(bottom = 12.dp)
         )
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(rebootOptions) { option ->
+            items(state.options, key = { it.id }) { option ->
                 FastbootActionTile(
                     icon = option.icon,
                     title = stringResource(option.titleRes),
                     description = stringResource(option.descriptionRes),
-                    enabled = !vm.isBusy,
-                    onClick = { option.onSelect(vm) },
+                    enabled = !state.isBusy,
+                    onClick = { actions.onSelectOption(option) },
                 )
             }
         }
@@ -114,8 +166,36 @@ fun RebootScreen(vm: FastbootViewModel, onBack: () -> Unit) {
 
 @Composable
 fun LockStateScreen(vm: FastbootViewModel, onBack: () -> Unit) {
+    val state = FastbootLockUiState(
+        isBusy = vm.isBusy,
+        lastOperationStatus = vm.lastOperationStatus,
+        options = lockOptionItems,
+    )
+    val actions = remember(vm, onBack) {
+        FastbootLockActions(
+            onBack = onBack,
+            onDismissStatus = vm::clearOperationStatus,
+            onSelectOption = { option ->
+                when (option.id) {
+                    "unlock" -> vm.setLockMode(FastbootClient.LockMode.UNLOCK)
+                    "lock" -> vm.setLockMode(FastbootClient.LockMode.LOCK)
+                    "unlock_critical" -> vm.setLockMode(FastbootClient.LockMode.UNLOCK_CRITICAL)
+                    "lock_critical" -> vm.setLockMode(FastbootClient.LockMode.LOCK_CRITICAL)
+                    "get_unlock_ability" -> vm.getUnlockAbility()
+                }
+            },
+        )
+    }
+    FastbootLockStateContent(state = state, actions = actions)
+}
+
+@Composable
+internal fun FastbootLockStateContent(
+    state: FastbootLockUiState,
+    actions: FastbootLockActions,
+) {
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        FastbootDetailHeader(title = stringResource(R.string.fastboot_lock_title), onBack = onBack)
+        FastbootDetailHeader(title = stringResource(R.string.fastboot_lock_title), onBack = actions.onBack)
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = stringResource(R.string.fastboot_lock_warning),
@@ -124,19 +204,19 @@ fun LockStateScreen(vm: FastbootViewModel, onBack: () -> Unit) {
         Spacer(modifier = Modifier.height(16.dp))
 
         OperationStatusCard(
-            status = vm.lastOperationStatus,
-            onDismiss = { vm.clearOperationStatus() },
+            status = state.lastOperationStatus,
+            onDismiss = actions.onDismissStatus,
             modifier = Modifier.padding(bottom = 12.dp)
         )
 
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(lockOptions) { option ->
+            items(state.options, key = { it.id }) { option ->
                 FastbootActionTile(
                     icon = option.icon,
                     title = stringResource(option.titleRes),
                     description = option.description,
-                    enabled = !vm.isBusy,
-                    onClick = { option.onSelect(vm) },
+                    enabled = !state.isBusy,
+                    onClick = { actions.onSelectOption(option) },
                 )
             }
         }
