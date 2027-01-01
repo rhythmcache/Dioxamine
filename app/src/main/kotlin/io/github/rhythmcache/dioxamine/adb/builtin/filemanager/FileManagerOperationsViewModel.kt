@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
@@ -192,26 +193,28 @@ class FileManagerOperationsViewModel internal constructor(
             var lastSucceededName: String? = null
             val failures = mutableListOf<Pair<String, String>>()
             for (uri in uris) {
-                val (fileName, fileSize) = target.resolveNameAndSize(
-                    appContext,
-                    uri,
-                    defaultName = "file_${System.currentTimeMillis()}"
-                )
-                val remoteDest = if (remoteDir == "/") "/$fileName" else "$remoteDir/$fileName"
-
-                withContext(mainDispatcher) {
-                    _activeTransfer.value = FileTransferProgress(
-                        kind = FileTransferKind.UPLOAD,
-                        deviceId = target.deviceId,
-                        deviceLabel = target.deviceLabel,
-                        remoteDir = remoteDir,
-                        remotePath = remoteDest,
-                        fileName = fileName,
-                        progress = 0f
-                    )
-                }
-
+                var fileName = "file_${System.currentTimeMillis()}"
                 try {
+                    val (resolvedName, fileSize) = target.resolveNameAndSize(
+                        appContext,
+                        uri,
+                        defaultName = fileName
+                    )
+                    fileName = resolvedName
+                    val remoteDest = if (remoteDir == "/") "/$fileName" else "$remoteDir/$fileName"
+
+                    withContext(mainDispatcher) {
+                        _activeTransfer.value = FileTransferProgress(
+                            kind = FileTransferKind.UPLOAD,
+                            deviceId = target.deviceId,
+                            deviceLabel = target.deviceLabel,
+                            remoteDir = remoteDir,
+                            remotePath = remoteDest,
+                            fileName = fileName,
+                            progress = 0f
+                        )
+                    }
+
                     target.pushFile(
                         appContext = appContext,
                         uri = uri,
@@ -219,10 +222,11 @@ class FileManagerOperationsViewModel internal constructor(
                         onProgress = { bytesDone ->
                             if (fileSize > 0) {
                                 val progress = (bytesDone.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
-                                operationScope.launch(mainDispatcher) {
-                                    val current = _activeTransfer.value
+                                _activeTransfer.update { current ->
                                     if (current != null && current.remotePath == remoteDest) {
-                                        _activeTransfer.value = current.copy(progress = progress)
+                                        current.copy(progress = progress)
+                                    } else {
+                                        current
                                     }
                                 }
                             }
@@ -296,10 +300,11 @@ class FileManagerOperationsViewModel internal constructor(
                     onProgress = { bytesDone ->
                         if (item.size > 0) {
                             val progress = (bytesDone.toFloat() / item.size.toFloat()).coerceIn(0f, 1f)
-                            operationScope.launch(mainDispatcher) {
-                                val current = _activeTransfer.value
+                            _activeTransfer.update { current ->
                                 if (current != null && current.remotePath == item.path) {
-                                    _activeTransfer.value = current.copy(progress = progress)
+                                    current.copy(progress = progress)
+                                } else {
+                                    current
                                 }
                             }
                         }

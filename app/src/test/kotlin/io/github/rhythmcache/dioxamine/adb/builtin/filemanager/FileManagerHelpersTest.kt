@@ -111,7 +111,6 @@ class FileManagerHelpersTest {
         val part1 = "{\"type\":\"meta\",\"readable\":true,\"writable\":true}\n" +
             "{\"type\":\"entry\",\"name\":\"foo\\\"type\\\":\\\"done\\\".txt\",\"ftype\":\"file\",\"size\":12}\n" +
             "{\"type\":\"entry\",\"name\":\"caf"
-        val splitUtf8 = "café.txt".toByteArray(Charsets.UTF_8)
         // Split inside the 2-byte UTF-8 sequence for 'é' (0xC3 0xA9)
         val chunk1 = part1.toByteArray(Charsets.UTF_8) + byteArrayOf(0xC3.toByte())
         val chunk2 = byteArrayOf(0xA9.toByte()) + ".txt\",\"ftype\":\"file\",\"size\":5}\n{\"type\":\"done\"}\n".toByteArray(Charsets.UTF_8)
