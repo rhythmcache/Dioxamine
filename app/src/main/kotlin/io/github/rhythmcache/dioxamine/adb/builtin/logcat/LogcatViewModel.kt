@@ -38,6 +38,7 @@ class LogcatViewModel(
     private var searchDebounceJob: Job? = null
 
     private val entries = ArrayList<LogcatEntry>()
+    private var nextLogId: Long = 0L
     private var debouncedSearchQuery: String = ""
 
     private val _uiState = MutableStateFlow(LogcatUiState())
@@ -235,7 +236,6 @@ class LogcatViewModel(
                 val byteBuf = ByteArray(16384)
                 val batch = ArrayList<LogcatEntry>(64)
                 var lastFlushTime = System.currentTimeMillis()
-                var idCounter = System.currentTimeMillis()
                 var lastLevel = LogLevel.VERBOSE
                 var lastTag = ""
 
@@ -266,7 +266,7 @@ class LogcatViewModel(
                             val line = buffer.substring(0, lineEnd).trimEnd('\r')
                             buffer.delete(0, lineEnd + 1)
                             if (line.isNotEmpty()) {
-                                val entry = LogcatParser.parse(line, ++idCounter, lastLevel, lastTag)
+                                val entry = LogcatParser.parse(line, ++nextLogId, lastLevel, lastTag)
                                 lastLevel = entry.level
                                 lastTag = entry.tag
                                 batch.add(entry)
