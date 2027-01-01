@@ -234,7 +234,7 @@ class FileManagerOperationsViewModel internal constructor(
                     )
                     lastSucceededName = fileName
                 } catch (e: CancellationException) {
-                    withContext(mainDispatcher) { _activeTransfer.value = null }
+                    _activeTransfer.value = null
                     throw e
                 } catch (err: Exception) {
                     failures.add(fileName to (err.message ?: ""))
@@ -320,7 +320,7 @@ class FileManagerOperationsViewModel internal constructor(
                     )
                 }
             } catch (e: CancellationException) {
-                withContext(mainDispatcher) { _activeTransfer.value = null }
+                _activeTransfer.value = null
                 throw e
             } catch (err: Exception) {
                 withContext(mainDispatcher) {
