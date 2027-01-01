@@ -10,8 +10,12 @@ import io.github.rhythmcache.dioxamine.core.LONG_SHELL_TIMEOUT_MS
 import io.github.rhythmcache.dioxamine.core.executeShell
 import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
@@ -43,6 +47,7 @@ internal object PackageManagerHelpers {
 
                 val pulledSplits = mutableListOf<Pair<String, File>>()
                 app.splitDirs.forEachIndexed { idx, splitRemotePath ->
+                    currentCoroutineContext().ensureActive()
                     val filename = splitRemotePath.substringAfterLast('/')
                     val splitLocalName = if (filename.startsWith("split_")) {
                         "base-${filename.removePrefix("split_")}"
@@ -194,46 +199,64 @@ internal object PackageManagerHelpers {
             if (copiedFiles.size == 1 && copiedFiles.first().name.endsWith(".apk", ignoreCase = true)) {
                 val apkFile = copiedFiles.first()
                 val remotePath = "${Constants.DEVICE_TMP_DIR}/temp_install.apk"
-                apkFile.inputStream().use { input ->
-                    client.sync.push(input, remotePath)
-                }
-                val output = client.executeShell("pm install -r $remotePath", supportsShellV2, LONG_SHELL_TIMEOUT_MS)
-                client.executeShell("rm -f $remotePath", supportsShellV2)
+                try {
+                    apkFile.inputStream().use { input ->
+                        client.sync.push(input, remotePath)
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val output = client.executeShell("pm install -r $remotePath", supportsShellV2, LONG_SHELL_TIMEOUT_MS)
 
-                if (!output.contains("Success", ignoreCase = true)) {
-                    throw Exception(output.trim())
+                    if (!output.contains("Success", ignoreCase = true)) {
+                        throw Exception(output.trim())
+                    }
+                } finally {
+                    withContext(NonCancellable) {
+                        runCatching { client.executeShell("rm -f $remotePath", supportsShellV2) }
+                    }
                 }
             } else {
                 val remoteDir = "${Constants.DEVICE_TMP_DIR}/split_install_${System.currentTimeMillis()}"
                 client.executeShell("mkdir -p $remoteDir", supportsShellV2)
+                var sessionId: String? = null
+                var committed = false
 
                 try {
                     copiedFiles.forEach { file ->
+                        currentCoroutineContext().ensureActive()
                         file.inputStream().use { input ->
                             client.sync.push(input, "$remoteDir/${file.name}")
                         }
                     }
 
+                    currentCoroutineContext().ensureActive()
                     val createOutput = client.executeShell("pm install-create -r", supportsShellV2)
                     val sessionIdMatch = Regex("(?:session|created|\\s|^)\\[?(\\d+)\\]?").find(createOutput)
-                    val sessionId = sessionIdMatch?.groupValues?.get(1)
+                    sessionId = sessionIdMatch?.groupValues?.get(1)
                         ?: throw Exception("Failed to parse session ID from: $createOutput")
 
                     copiedFiles.forEachIndexed { index, file ->
+                        currentCoroutineContext().ensureActive()
                         val writeCmd = "pm install-write $sessionId split_$index.apk ${shellQuote("$remoteDir/${file.name}")}"
                         val writeOut = client.executeShell(writeCmd, supportsShellV2, LONG_SHELL_TIMEOUT_MS)
                         if (!writeOut.contains("Success", ignoreCase = true)) {
-                            client.executeShell("pm install-abandon $sessionId", supportsShellV2)
                             throw Exception(writeOut.ifBlank { "Failed to write ${file.name}" })
                         }
                     }
 
+                    currentCoroutineContext().ensureActive()
                     val commitOutput = client.executeShell("pm install-commit $sessionId", supportsShellV2, LONG_SHELL_TIMEOUT_MS)
-                    if (!commitOutput.contains("Success", ignoreCase = true)) {
+                    if (commitOutput.contains("Success", ignoreCase = true)) {
+                        committed = true
+                    } else {
                         throw Exception(commitOutput.trim())
                     }
                 } finally {
-                    client.executeShell("rm -rf $remoteDir", supportsShellV2)
+                    withContext(NonCancellable) {
+                        if (!committed && sessionId != null) {
+                            runCatching { client.executeShell("pm install-abandon $sessionId", supportsShellV2) }
+                        }
+                        runCatching { client.executeShell("rm -rf $remoteDir", supportsShellV2) }
+                    }
                 }
             }
         } finally {
@@ -248,9 +271,16 @@ internal object PackageManagerHelpers {
     ) {
         try {
             val killStream = client.open("shell:pkill -f DioxAgent || killall DioxAgent || pkill -f PkgDump")
-            val buf = ByteArray(256)
-            while (killStream.read(buf) > 0) { /* drain */ }
-            killStream.close()
+            val killHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+                runCatching { killStream.close() }
+            }
+            try {
+                val buf = ByteArray(256)
+                while (currentCoroutineContext().isActive && killStream.read(buf) > 0) { /* drain */ }
+            } finally {
+                killHandle?.dispose()
+                runCatching { killStream.close() }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -262,21 +292,28 @@ internal object PackageManagerHelpers {
 
         val cmd = "CLASSPATH=${Constants.DEVICE_TMP_DIR}/diox-agent.jar app_process / DioxAgent --icons"
         val stream = client.open("exec:$cmd")
-        val stdoutStream = RawStdoutStream(stream)
-
-        if (!stdoutStream.findMagic()) {
-            throw Exception("Could not locate PKGD magic header in stream")
+        val streamHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
+            runCatching { stream.close() }
         }
+        try {
+            val stdoutStream = RawStdoutStream(stream)
 
-        val version = stdoutStream.readByte().toInt()
+            if (!stdoutStream.findMagic()) {
+                throw Exception("Could not locate PKGD magic header in stream")
+            }
 
-        var recordCount = 0
-        while (currentCoroutineContext().isActive) {
-            val item = stdoutStream.readNextAppPackageItem() ?: break
-            recordCount++
-            onItem(item)
+            val version = stdoutStream.readByte().toInt()
+
+            var recordCount = 0
+            while (currentCoroutineContext().isActive) {
+                val item = stdoutStream.readNextAppPackageItem() ?: break
+                recordCount++
+                onItem(item)
+            }
+            AppLogger.i("PKGDUMP_DIAGNOSTIC", ">>> [PKGDUMP_DIAGNOSTIC] STREAM_FINISHED total_records=$recordCount")
+        } finally {
+            streamHandle?.dispose()
+            runCatching { stream.close() }
         }
-        AppLogger.i("PKGDUMP_DIAGNOSTIC", ">>> [PKGDUMP_DIAGNOSTIC] STREAM_FINISHED total_records=$recordCount")
-        stream.close()
     }
 }
