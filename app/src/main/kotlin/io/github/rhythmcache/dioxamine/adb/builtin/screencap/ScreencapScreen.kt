@@ -1,35 +1,36 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.screencap
 
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.adb.builtin.AdbActionTile
+import io.github.rhythmcache.dioxamine.core.ScreenViewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 
 @Composable
 fun ScreencapTile(
@@ -45,94 +46,86 @@ fun ScreencapTile(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ScreencapScreen(
     vm: AdbViewModel,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val client = vm.activeClient()
 
-    var imageBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-    var rawPngBytes by remember { mutableStateOf<ByteArray?>(null) }
-    var isCapturing by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    ScreenViewModelScope {
+        ScreencapRoute(
+            client = client,
+            onBack = onBack,
+        )
+    }
+}
+
+@Composable
+private fun ScreencapRoute(
+    client: AdbClient?,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val screencapVm: ScreencapViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return ScreencapViewModel(initialClient = client) as T
+            }
+        }
+    )
+    val state by screencapVm.uiState.collectAsState(context = Dispatchers.Main.immediate)
 
     val saveLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/png")
     ) { uri: Uri? ->
-        val bytes = rawPngBytes
-        if (uri != null && bytes != null) {
-            coroutineScope.launch(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)?.use { output ->
-                        output.write(bytes)
-                        output.flush()
-                    }
-                }.onSuccess {
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, context.getString(R.string.adb_screenshot_saved), Toast.LENGTH_SHORT).show()
-                    }
-                }.onFailure { err ->
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, err.message ?: context.getString(R.string.err_save_file_failed), Toast.LENGTH_LONG).show()
-                    }
+        if (uri != null) {
+            screencapVm.saveToUri(uri, context.contentResolver)
+        }
+    }
+
+    LaunchedEffect(client) {
+        screencapVm.updateClient(client)
+    }
+
+    LaunchedEffect(screencapVm) {
+        screencapVm.events.collect { event ->
+            when (event) {
+                is ScreencapUiEvent.LaunchSavePicker -> {
+                    saveLauncher.launch(event.suggestedFileName)
+                }
+                is ScreencapUiEvent.ShowToast -> {
+                    val text = event.rawMessage ?: context.getString(event.messageRes)
+                    val duration = if (event.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                    Toast.makeText(context, text, duration).show()
                 }
             }
         }
     }
 
-    fun captureScreenshot() {
-        if (client == null) return
-        isCapturing = true
-        errorMessage = null
-
-        coroutineScope.launch(Dispatchers.IO) {
-            runCatching {
-                val stream = client.open("exec:screencap -p")
-                val baos = ByteArrayOutputStream()
-                val buffer = ByteArray(16384)
-                var bytesRead: Int
-                while (stream.read(buffer).also { bytesRead = it } > 0) {
-                    baos.write(buffer, 0, bytesRead)
-                }
-                stream.close()
-
-                val bytes = baos.toByteArray()
-                if (bytes.isEmpty()) throw Exception("Received 0 bytes from screencap")
-
-                val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                    ?: throw Exception("Could not decode PNG screenshot image")
-
-                bytes to bitmap.asImageBitmap()
-            }.onSuccess { (bytes, bitmap) ->
-                withContext(Dispatchers.Main) {
-                    rawPngBytes = bytes
-                    imageBitmap = bitmap
-                    isCapturing = false
-                }
-            }.onFailure { err ->
-                withContext(Dispatchers.Main) {
-                    isCapturing = false
-                    errorMessage = err.message ?: "Unknown error"
-                }
-            }
-        }
+    val actions = remember(screencapVm, onBack) {
+        ScreencapActions(
+            onBack = onBack,
+            onCapture = screencapVm::captureScreenshot,
+            onSaveClick = screencapVm::requestSave,
+        )
     }
 
-    LaunchedEffect(Unit) {
-        if (imageBitmap == null && client != null) {
-            captureScreenshot()
-        }
-    }
+    ScreencapContent(state = state, actions = actions)
+}
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ScreencapContent(
+    state: ScreencapUiState,
+    actions: ScreencapActions,
+) {
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text(stringResource(R.string.adb_screenshot_tile_title)) },
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = actions.onBack) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = null
@@ -140,11 +133,8 @@ fun ScreencapScreen(
                 }
             },
             actions = {
-                if (rawPngBytes != null && !isCapturing) {
-                    IconButton(onClick = {
-                        val timestamp = System.currentTimeMillis()
-                        saveLauncher.launch("screenshot_$timestamp.png")
-                    }) {
+                if (state.canSave && !state.isCapturing) {
+                    IconButton(onClick = actions.onSaveClick) {
                         Icon(
                             imageVector = Icons.Filled.Save,
                             contentDescription = stringResource(R.string.adb_screenshot_save_btn)
@@ -152,8 +142,8 @@ fun ScreencapScreen(
                     }
                 }
                 IconButton(
-                    enabled = client != null && !isCapturing,
-                    onClick = { captureScreenshot() }
+                    enabled = state.isConnected && !state.isCapturing,
+                    onClick = actions.onCapture
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Refresh,
@@ -171,7 +161,7 @@ fun ScreencapScreen(
             contentAlignment = Alignment.Center
         ) {
             when {
-                isCapturing -> {
+                state.isCapturing -> {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator()
                         Spacer(modifier = Modifier.height(16.dp))
@@ -182,7 +172,7 @@ fun ScreencapScreen(
                         )
                     }
                 }
-                errorMessage != null -> {
+                state.errorMessage != null -> {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier.padding(16.dp)
@@ -195,17 +185,17 @@ fun ScreencapScreen(
                         )
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = stringResource(R.string.adb_screenshot_failed, errorMessage.orEmpty()),
+                            text = stringResource(R.string.adb_screenshot_failed, state.errorMessage),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error
                         )
                         Spacer(modifier = Modifier.height(16.dp))
-                        Button(onClick = { captureScreenshot() }) {
+                        Button(onClick = actions.onCapture) {
                             Text(stringResource(R.string.fastboot_retry))
                         }
                     }
                 }
-                imageBitmap != null -> {
+                state.imageBitmap != null -> {
                     Card(
                         modifier = Modifier.fillMaxSize(),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
@@ -217,7 +207,7 @@ fun ScreencapScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Image(
-                                bitmap = imageBitmap!!,
+                                bitmap = state.imageBitmap,
                                 contentDescription = stringResource(R.string.adb_screenshot_tile_title),
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
