@@ -26,4 +26,11 @@ object Constants {
 
     /** Stops only the server started with [scid]. The brackets keep pkill from matching its own shell. */
     fun scrcpyKillCommand(scid: String): String = "pkill -f 'scid=${scid.dropLast(1)}[${scid.last()}]'"
+
+    const val CMD_REBOOT_SYSTEM = "reboot"
+    const val CMD_REBOOT_BOOTLOADER = "reboot bootloader"
+    const val CMD_REBOOT_RECOVERY = "reboot recovery"
+    const val CMD_REBOOT_FASTBOOT = "reboot fastboot"
+    const val CMD_SHUTDOWN =
+        "cmd power shutdown || svc power shutdown || reboot -p || setprop sys.powerctl shutdown"
 }

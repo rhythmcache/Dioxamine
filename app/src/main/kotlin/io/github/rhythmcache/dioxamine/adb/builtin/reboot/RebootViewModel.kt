@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
+import io.github.rhythmcache.dioxamine.core.Constants
 import io.github.rhythmcache.dioxamine.core.executeShell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -39,7 +40,7 @@ class RebootViewModel(
                 titleRes = R.string.adb_reboot_system_title,
                 descriptionRes = R.string.adb_reboot_system_desc,
             ),
-            shellCommand = "reboot",
+            shellCommand = Constants.CMD_REBOOT_SYSTEM,
         ),
         RebootOptionSpec(
             ui = RebootOptionUi(
@@ -48,7 +49,7 @@ class RebootViewModel(
                 titleRes = R.string.adb_reboot_bootloader_title,
                 descriptionRes = R.string.adb_reboot_bootloader_desc,
             ),
-            shellCommand = "reboot bootloader",
+            shellCommand = Constants.CMD_REBOOT_BOOTLOADER,
         ),
         RebootOptionSpec(
             ui = RebootOptionUi(
@@ -57,7 +58,7 @@ class RebootViewModel(
                 titleRes = R.string.adb_reboot_recovery_title,
                 descriptionRes = R.string.adb_reboot_recovery_desc,
             ),
-            shellCommand = "reboot recovery",
+            shellCommand = Constants.CMD_REBOOT_RECOVERY,
         ),
         RebootOptionSpec(
             ui = RebootOptionUi(
@@ -66,7 +67,7 @@ class RebootViewModel(
                 titleRes = R.string.adb_reboot_fastboot_title,
                 descriptionRes = R.string.adb_reboot_fastboot_desc,
             ),
-            shellCommand = "reboot fastboot",
+            shellCommand = Constants.CMD_REBOOT_FASTBOOT,
         ),
         RebootOptionSpec(
             ui = RebootOptionUi(
@@ -75,7 +76,7 @@ class RebootViewModel(
                 titleRes = R.string.adb_reboot_shutdown_title,
                 descriptionRes = R.string.adb_reboot_shutdown_desc,
             ),
-            shellCommand = "cmd power shutdown || svc power shutdown || reboot -p || setprop sys.powerctl shutdown",
+            shellCommand = Constants.CMD_SHUTDOWN,
         ),
     )
 
