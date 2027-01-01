@@ -31,80 +31,91 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
-import io.github.rhythmcache.dioxamine.core.executeShell
-import io.github.rhythmcache.dioxamine.core.executeShellResult
-import io.github.rhythmcache.dioxamine.core.shellQuote
+import io.github.rhythmcache.dioxamine.core.ScreenViewModelScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RemoteControlScreen(
     vm: AdbViewModel,
     onBack: () -> Unit,
     onOpenTouchpad: (() -> Unit)? = null
 ) {
-    val context = LocalContext.current
     val client = vm.activeClient()
-    val scope = rememberCoroutineScope()
-    val scrollState = rememberScrollState()
 
-    var isTvDetected by remember { mutableStateOf(false) }
-    var isDetecting by remember { mutableStateOf(true) }
-    var manualOverride by remember { mutableStateOf<Boolean?>(null) }
-    var dropdownExpanded by remember { mutableStateOf(false) }
+    ScreenViewModelScope {
+        RemoteControlRoute(
+            client = client,
+            onBack = onBack,
+            onOpenTouchpad = onOpenTouchpad,
+        )
+    }
+}
 
-    var textInput by remember { mutableStateOf("") }
-    var showNumPad by remember { mutableStateOf(false) }
-
-    val effectiveIsTv = manualOverride ?: isTvDetected
+@Composable
+private fun RemoteControlRoute(
+    client: AdbClient?,
+    onBack: () -> Unit,
+    onOpenTouchpad: (() -> Unit)?,
+) {
+    val context = LocalContext.current
+    val remoteVm: RemoteControlViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return RemoteControlViewModel(initialClient = client) as T
+            }
+        }
+    )
+    val state by remoteVm.uiState.collectAsState(context = Dispatchers.Main.immediate)
 
     LaunchedEffect(client) {
-        if (client != null) {
-            isDetecting = true
-            try {
-                val output = client.executeShell(
-                    "getprop ro.build.characteristics; echo '---'; pm list features",
-                    supportsShellV2 = true
-                )
-                val isTv = output.contains("tv", ignoreCase = true) ||
-                        output.contains("leanback", ignoreCase = true) ||
-                        output.contains("television", ignoreCase = true)
-                isTvDetected = isTv
-            } catch (_: Exception) {
-                isTvDetected = false
-            } finally {
-                isDetecting = false
-            }
-        }
+        remoteVm.updateClient(client)
     }
 
-    fun sendKeyEvent(keyCode: Int) {
-        val activeClient = client ?: return
-        scope.launch(Dispatchers.IO) {
-            runCatching {
-                activeClient.executeShell("input keyevent $keyCode", supportsShellV2 = true)
-            }
-        }
-    }
-
-    fun sendText(text: String) {
-        val activeClient = client ?: return
-        if (text.isBlank()) return
-        scope.launch(Dispatchers.IO) {
-            val result = runCatching {
-                activeClient.executeShellResult("input text ${shellQuote(text.replace(" ", "%s"))}", supportsShellV2 = true)
-            }.getOrNull()
-            if (result?.isSuccess != true) {
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, context.getString(R.string.remote_control_text_failed), Toast.LENGTH_LONG).show()
+    LaunchedEffect(remoteVm) {
+        remoteVm.events.collect { event ->
+            when (event) {
+                is RemoteControlUiEvent.ShowToast -> {
+                    Toast.makeText(
+                        context,
+                        context.getString(event.messageRes),
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             }
         }
     }
+
+    val actions = remember(remoteVm, onBack, onOpenTouchpad) {
+        RemoteControlActions(
+            onBack = onBack,
+            onOpenTouchpad = onOpenTouchpad,
+            onOpenModeDropdown = remoteVm::openModeDropdown,
+            onDismissModeDropdown = remoteVm::dismissModeDropdown,
+            onSelectTvMode = remoteVm::selectTvMode,
+            onSendKeyEvent = remoteVm::sendKeyEvent,
+            onTextInputChange = remoteVm::onTextInputChange,
+            onSendText = remoteVm::sendText,
+            onToggleNumPad = remoteVm::toggleNumPad,
+        )
+    }
+
+    RemoteControlContent(state = state, actions = actions)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RemoteControlContent(
+    state: RemoteControlUiState,
+    actions: RemoteControlActions,
+) {
+    val scrollState = rememberScrollState()
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         TopAppBar(
@@ -115,7 +126,7 @@ fun RemoteControlScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { dropdownExpanded = true }
+                            .clickable(onClick = actions.onOpenModeDropdown)
                             .padding(vertical = 4.dp, horizontal = 4.dp)
                     ) {
                         Column {
@@ -127,43 +138,40 @@ fun RemoteControlScreen(
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Icon(
-                                    imageVector = if (dropdownExpanded) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown,
+                                    imageVector = if (state.dropdownExpanded) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown,
                                     contentDescription = stringResource(R.string.cd_select_mode)
                                 )
                             }
                             Text(
-                                text = if (isDetecting) stringResource(R.string.remote_detecting_device)
-                                else if (effectiveIsTv) {
-                                    stringResource(if (isTvDetected) R.string.remote_mode_tv_detected else R.string.remote_mode_tv)
+                                text = if (state.isDetecting) stringResource(R.string.remote_detecting_device)
+                                else if (state.effectiveIsTv) {
+                                    stringResource(if (state.isTvDetected) R.string.remote_mode_tv_detected else R.string.remote_mode_tv)
                                 } else {
-                                    stringResource(if (!isTvDetected) R.string.remote_mode_standard_detected else R.string.remote_mode_standard)
+                                    stringResource(if (!state.isTvDetected) R.string.remote_mode_standard_detected else R.string.remote_mode_standard)
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (effectiveIsTv) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (state.effectiveIsTv) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
 
                     DropdownMenu(
-                        expanded = dropdownExpanded,
-                        onDismissRequest = { dropdownExpanded = false }
+                        expanded = state.dropdownExpanded,
+                        onDismissRequest = actions.onDismissModeDropdown
                     ) {
-                        val tvLabel = stringResource(if (isTvDetected) R.string.remote_mode_tv_detected else R.string.remote_mode_tv)
-                        val standardLabel = stringResource(if (!isTvDetected) R.string.remote_mode_standard_detected else R.string.remote_mode_standard)
+                        val tvLabel = stringResource(if (state.isTvDetected) R.string.remote_mode_tv_detected else R.string.remote_mode_tv)
+                        val standardLabel = stringResource(if (!state.isTvDetected) R.string.remote_mode_standard_detected else R.string.remote_mode_standard)
 
                         DropdownMenuItem(
                             text = {
                                 Text(
                                     tvLabel,
-                                    fontWeight = if (effectiveIsTv) FontWeight.Bold else FontWeight.Normal
+                                    fontWeight = if (state.effectiveIsTv) FontWeight.Bold else FontWeight.Normal
                                 )
                             },
-                            onClick = {
-                                manualOverride = true
-                                dropdownExpanded = false
-                            },
+                            onClick = { actions.onSelectTvMode(true) },
                             leadingIcon = {
-                                if (effectiveIsTv) {
+                                if (state.effectiveIsTv) {
                                     Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -172,15 +180,12 @@ fun RemoteControlScreen(
                             text = {
                                 Text(
                                     standardLabel,
-                                    fontWeight = if (!effectiveIsTv) FontWeight.Bold else FontWeight.Normal
+                                    fontWeight = if (!state.effectiveIsTv) FontWeight.Bold else FontWeight.Normal
                                 )
                             },
-                            onClick = {
-                                manualOverride = false
-                                dropdownExpanded = false
-                            },
+                            onClick = { actions.onSelectTvMode(false) },
                             leadingIcon = {
-                                if (!effectiveIsTv) {
+                                if (!state.effectiveIsTv) {
                                     Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                                 }
                             }
@@ -189,13 +194,13 @@ fun RemoteControlScreen(
                 }
             },
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = actions.onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                 }
             },
             actions = {
-                if (onOpenTouchpad != null) {
-                    IconButton(onClick = onOpenTouchpad) {
+                if (actions.onOpenTouchpad != null) {
+                    IconButton(onClick = actions.onOpenTouchpad) {
                         Icon(
                             imageVector = Icons.Filled.Mouse,
                             contentDescription = stringResource(R.string.cd_open_touchpad),
@@ -232,22 +237,22 @@ fun RemoteControlScreen(
                         icon = Icons.Filled.PowerSettingsNew,
                         contentDescription = stringResource(R.string.cd_power),
                         tint = MaterialTheme.colorScheme.error,
-                        onClick = { sendKeyEvent(26) } // KEYCODE_POWER
+                        onClick = { actions.onSendKeyEvent(26) } // KEYCODE_POWER
                     )
                     RemoteIconButton(
                         icon = Icons.AutoMirrored.Filled.VolumeOff,
                         contentDescription = stringResource(R.string.cd_mute),
-                        onClick = { sendKeyEvent(164) } // KEYCODE_VOLUME_MUTE
+                        onClick = { actions.onSendKeyEvent(164) } // KEYCODE_VOLUME_MUTE
                     )
                     RemoteIconButton(
                         icon = Icons.AutoMirrored.Filled.VolumeDown,
                         contentDescription = stringResource(R.string.cd_volume_down),
-                        onClick = { sendKeyEvent(25) } // KEYCODE_VOLUME_DOWN
+                        onClick = { actions.onSendKeyEvent(25) } // KEYCODE_VOLUME_DOWN
                     )
                     RemoteIconButton(
                         icon = Icons.AutoMirrored.Filled.VolumeUp,
                         contentDescription = stringResource(R.string.cd_volume_up),
-                        onClick = { sendKeyEvent(24) } // KEYCODE_VOLUME_UP
+                        onClick = { actions.onSendKeyEvent(24) } // KEYCODE_VOLUME_UP
                     )
                 }
             }
@@ -264,7 +269,7 @@ fun RemoteControlScreen(
                 ) {
                     // D-Pad Up
                     IconButton(
-                        onClick = { sendKeyEvent(19) }, // KEYCODE_DPAD_UP
+                        onClick = { actions.onSendKeyEvent(19) }, // KEYCODE_DPAD_UP
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = 12.dp)
@@ -275,7 +280,7 @@ fun RemoteControlScreen(
 
                     // D-Pad Down
                     IconButton(
-                        onClick = { sendKeyEvent(20) }, // KEYCODE_DPAD_DOWN
+                        onClick = { actions.onSendKeyEvent(20) }, // KEYCODE_DPAD_DOWN
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(bottom = 12.dp)
@@ -286,7 +291,7 @@ fun RemoteControlScreen(
 
                     // D-Pad Left
                     IconButton(
-                        onClick = { sendKeyEvent(21) }, // KEYCODE_DPAD_LEFT
+                        onClick = { actions.onSendKeyEvent(21) }, // KEYCODE_DPAD_LEFT
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .padding(start = 12.dp)
@@ -297,7 +302,7 @@ fun RemoteControlScreen(
 
                     // D-Pad Right
                     IconButton(
-                        onClick = { sendKeyEvent(22) }, // KEYCODE_DPAD_RIGHT
+                        onClick = { actions.onSendKeyEvent(22) }, // KEYCODE_DPAD_RIGHT
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .padding(end = 12.dp)
@@ -308,7 +313,7 @@ fun RemoteControlScreen(
 
                     // D-Pad Center (OK / Select)
                     Surface(
-                        onClick = { sendKeyEvent(23) }, // KEYCODE_DPAD_CENTER
+                        onClick = { actions.onSendKeyEvent(23) }, // KEYCODE_DPAD_CENTER
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(72.dp)
@@ -341,29 +346,29 @@ fun RemoteControlScreen(
                     RemoteIconButton(
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = stringResource(R.string.cd_nav_back),
-                        onClick = { sendKeyEvent(4) } // KEYCODE_BACK
+                        onClick = { actions.onSendKeyEvent(4) } // KEYCODE_BACK
                     )
                     RemoteIconButton(
                         icon = Icons.Filled.RadioButtonUnchecked,
                         contentDescription = stringResource(R.string.cd_nav_home),
-                        onClick = { sendKeyEvent(3) } // KEYCODE_HOME
+                        onClick = { actions.onSendKeyEvent(3) } // KEYCODE_HOME
                     )
                     RemoteIconButton(
                         icon = Icons.Filled.CropSquare,
                         contentDescription = stringResource(R.string.cd_nav_recents),
-                        onClick = { sendKeyEvent(187) } // KEYCODE_APP_SWITCH
+                        onClick = { actions.onSendKeyEvent(187) } // KEYCODE_APP_SWITCH
                     )
                     RemoteIconButton(
                         icon = Icons.Filled.Menu,
                         contentDescription = stringResource(R.string.cd_nav_menu),
-                        onClick = { sendKeyEvent(82) } // KEYCODE_MENU
+                        onClick = { actions.onSendKeyEvent(82) } // KEYCODE_MENU
                     )
                 }
             }
 
             // Android TV Specific Controls Section (Media & TV Controls)
             AnimatedVisibility(
-                visible = effectiveIsTv,
+                visible = state.effectiveIsTv,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
@@ -384,11 +389,11 @@ fun RemoteControlScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                RemoteActionButton(label = stringResource(R.string.remote_tv_guide), icon = Icons.AutoMirrored.Filled.List) { sendKeyEvent(172) } // KEYCODE_GUIDE
-                                RemoteActionButton(label = stringResource(R.string.remote_tv_input), icon = Icons.AutoMirrored.Filled.Input) { sendKeyEvent(178) } // KEYCODE_TV_INPUT
-                                RemoteActionButton(label = stringResource(R.string.remote_tv_ch_up), icon = Icons.Filled.ExpandLess) { sendKeyEvent(166) } // KEYCODE_CHANNEL_UP
-                                RemoteActionButton(label = stringResource(R.string.remote_tv_ch_down), icon = Icons.Filled.ExpandMore) { sendKeyEvent(167) } // KEYCODE_CHANNEL_DOWN
-                                RemoteActionButton(label = stringResource(R.string.remote_tv_search), icon = Icons.Filled.Search) { sendKeyEvent(84) } // KEYCODE_SEARCH
+                                RemoteActionButton(label = stringResource(R.string.remote_tv_guide), icon = Icons.AutoMirrored.Filled.List) { actions.onSendKeyEvent(172) } // KEYCODE_GUIDE
+                                RemoteActionButton(label = stringResource(R.string.remote_tv_input), icon = Icons.AutoMirrored.Filled.Input) { actions.onSendKeyEvent(178) } // KEYCODE_TV_INPUT
+                                RemoteActionButton(label = stringResource(R.string.remote_tv_ch_up), icon = Icons.Filled.ExpandLess) { actions.onSendKeyEvent(166) } // KEYCODE_CHANNEL_UP
+                                RemoteActionButton(label = stringResource(R.string.remote_tv_ch_down), icon = Icons.Filled.ExpandMore) { actions.onSendKeyEvent(167) } // KEYCODE_CHANNEL_DOWN
+                                RemoteActionButton(label = stringResource(R.string.remote_tv_search), icon = Icons.Filled.Search) { actions.onSendKeyEvent(84) } // KEYCODE_SEARCH
                             }
                         }
                     }
@@ -402,11 +407,11 @@ fun RemoteControlScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceEvenly
                             ) {
-                                RemoteIconButton(icon = Icons.Filled.SkipPrevious, contentDescription = stringResource(R.string.cd_previous)) { sendKeyEvent(88) }
-                                RemoteIconButton(icon = Icons.Filled.FastRewind, contentDescription = stringResource(R.string.cd_rewind)) { sendKeyEvent(89) }
-                                RemoteIconButton(icon = Icons.Filled.PlayArrow, contentDescription = stringResource(R.string.cd_play_pause), tint = MaterialTheme.colorScheme.primary) { sendKeyEvent(85) }
-                                RemoteIconButton(icon = Icons.Filled.FastForward, contentDescription = stringResource(R.string.cd_fast_forward)) { sendKeyEvent(90) }
-                                RemoteIconButton(icon = Icons.Filled.SkipNext, contentDescription = stringResource(R.string.cd_next)) { sendKeyEvent(87) }
+                                RemoteIconButton(icon = Icons.Filled.SkipPrevious, contentDescription = stringResource(R.string.cd_previous)) { actions.onSendKeyEvent(88) }
+                                RemoteIconButton(icon = Icons.Filled.FastRewind, contentDescription = stringResource(R.string.cd_rewind)) { actions.onSendKeyEvent(89) }
+                                RemoteIconButton(icon = Icons.Filled.PlayArrow, contentDescription = stringResource(R.string.cd_play_pause), tint = MaterialTheme.colorScheme.primary) { actions.onSendKeyEvent(85) }
+                                RemoteIconButton(icon = Icons.Filled.FastForward, contentDescription = stringResource(R.string.cd_fast_forward)) { actions.onSendKeyEvent(90) }
+                                RemoteIconButton(icon = Icons.Filled.SkipNext, contentDescription = stringResource(R.string.cd_next)) { actions.onSendKeyEvent(87) }
                             }
                         }
                     }
@@ -415,18 +420,15 @@ fun RemoteControlScreen(
 
             // Minimalist Input Injection Bar
             RemoteInputBar(
-                value = textInput,
-                onValueChange = { textInput = it },
-                onSendText = {
-                    sendText(textInput)
-                    textInput = ""
-                },
-                showNumPad = showNumPad,
-                onToggleNumPad = { showNumPad = !showNumPad }
+                value = state.textInput,
+                onValueChange = actions.onTextInputChange,
+                onSendText = actions.onSendText,
+                showNumPad = state.showNumPad,
+                onToggleNumPad = actions.onToggleNumPad
             )
 
             // Numeric Pad Drawer (0-9 keycodes)
-            AnimatedVisibility(visible = showNumPad) {
+            AnimatedVisibility(visible = state.showNumPad) {
                 Card(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier
@@ -449,7 +451,7 @@ fun RemoteControlScreen(
                             ) {
                                 for ((num, keyCode) in row) {
                                     OutlinedButton(
-                                        onClick = { sendKeyEvent(keyCode) },
+                                        onClick = { actions.onSendKeyEvent(keyCode) },
                                         modifier = Modifier.size(56.dp),
                                         shape = CircleShape,
                                         contentPadding = PaddingValues(0.dp)
