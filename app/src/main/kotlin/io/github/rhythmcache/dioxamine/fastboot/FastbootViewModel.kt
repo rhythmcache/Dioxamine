@@ -487,17 +487,18 @@ internal suspend fun probeTcpSessionAlive(
     }
     try {
         withContext(Dispatchers.IO) {
-            try {
+            val result = try {
                 client.getVar("version")
                 true
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: FastbootException.Io) {
-                if (timedOut.get()) null else false
+            } catch (_: FastbootException.Io) {
+                false
             } catch (_: Exception) {
                 // Device replied (even with FAIL): socket is alive
                 true
             }
+            if (timedOut.get()) null else result
         }
     } finally {
         watchdog.cancel()
