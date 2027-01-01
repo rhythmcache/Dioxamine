@@ -3,7 +3,6 @@ package io.github.rhythmcache.dioxamine.scrcpy
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import io.github.rhythmcache.dioxamine.core.DeviceInfoCollector
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -32,13 +31,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,22 +45,20 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.Typeface
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import io.github.rhythmcache.dioxamine.core.DeviceConnection
-import io.github.rhythmcache.dioxamine.R
+import io.github.rhythmcache.dioxamine.core.DeviceInfoCollector
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
-
-private const val TAG_CLIENT = "SCRCPY_CLIENT"
-private const val TAG_SERVER = "SCRCPY_SERVER"
-
-private enum class LogChip { CLIENT, SERVER }
 
 @Composable
 fun ScrcpyLogViewer(
@@ -71,63 +66,87 @@ fun ScrcpyLogViewer(
     activeConn: DeviceConnection?,
     config: ScrcpyConfig = ScrcpyConfig()
 ) {
+    val screenOwner = rememberViewModelStoreOwner()
+    CompositionLocalProvider(LocalViewModelStoreOwner provides screenOwner) {
+        ScrcpyLogViewerRoute(
+            modifier = modifier,
+            activeConn = activeConn,
+            config = config
+        )
+    }
+}
+
+@Composable
+private fun ScrcpyLogViewerRoute(
+    modifier: Modifier = Modifier,
+    activeConn: DeviceConnection?,
+    config: ScrcpyConfig
+) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    val logVm: ScrcpyLogViewerViewModel = viewModel()
+    val uiState by logVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+
+    val currentActiveConn by rememberUpdatedState(activeConn)
+    val currentConfig by rememberUpdatedState(config)
+
     val jetBrainsMonoFont = remember(context) {
         runCatching {
             FontFamily(Typeface(android.graphics.Typeface.createFromAsset(context.assets, "fonts/JetBrainsMono-Regular.ttf")))
         }.getOrDefault(FontFamily.Monospace)
     }
 
-    var selectedChip by remember { mutableStateOf(LogChip.CLIENT) }
-    var entries by remember { mutableStateOf<List<AppLogger.Entry>>(emptyList()) }
-    var isExporting by remember { mutableStateOf(false) }
-    var exportError by remember { mutableStateOf<String?>(null) }
-    var exportSuccess by remember { mutableStateOf(false) }
-    var copySuccess by remember { mutableStateOf(false) }
-
-    val listState = rememberLazyListState()
-    val updateSignal by AppLogger.updates.collectAsState(initial = 0L)
-
-    LaunchedEffect(selectedChip, updateSignal) {
-        val tag = if (selectedChip == LogChip.CLIENT) TAG_CLIENT else TAG_SERVER
-        entries = AppLogger.getEntries(tag)
+    val clipboardManager = remember(context) {
+        context.getSystemService(ClipboardManager::class.java)
     }
-
-    LaunchedEffect(entries.size) {
-        if (entries.isNotEmpty()) {
-            val atBottom = listState.firstVisibleItemIndex >= entries.size - 3
-            if (atBottom) {
-                listState.animateScrollToItem(entries.size - 1)
-            }
-        }
-    }
-
-    LaunchedEffect(copySuccess) {
-        if (copySuccess) {
-            kotlinx.coroutines.delay(1500)
-            copySuccess = false
-        }
-    }
-
-    val clipboardManager = context.getSystemService(ClipboardManager::class.java)
     val createDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri: Uri? ->
-        if (uri == null) {
-            isExporting = false
-            return@rememberLauncherForActivityResult
+        logVm.handleExportResult(hasUri = uri != null) {
+            writeLogsZipToUri(context, uri!!, currentActiveConn, currentConfig)
         }
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    writeLogsZipToUri(context, uri, activeConn, config)
+    }
+
+    val actions = remember(logVm, clipboardManager) {
+        ScrcpyLogViewerActions(
+            onSelectChip = logVm::selectChip,
+            onCopyLogs = {
+                logVm.copyLogs { tag, text ->
+                    val clip = ClipData.newPlainText("scrcpy_${tag.lowercase()}_logs", text)
+                    clipboardManager?.setPrimaryClip(clip)
                 }
-                exportSuccess = true
-            } catch (e: Exception) {
-                exportError = e.message ?: context.getString(R.string.scrcpy_logs_export_failed)
-            } finally {
-                isExporting = false
+            },
+            onClearLogs = logVm::clearLogs,
+            onExportLogs = {
+                if (logVm.startExport()) {
+                    val filename = "scrcpy_logs_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.zip"
+                    createDocumentLauncher.launch(filename)
+                }
+            }
+        )
+    }
+
+    ScrcpyLogViewerContent(
+        modifier = modifier,
+        state = uiState,
+        actions = actions,
+        logFontFamily = jetBrainsMonoFont
+    )
+}
+
+@Composable
+internal fun ScrcpyLogViewerContent(
+    modifier: Modifier = Modifier,
+    state: ScrcpyLogViewerUiState,
+    actions: ScrcpyLogViewerActions,
+    logFontFamily: FontFamily = FontFamily.Monospace
+) {
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(state.entries.size) {
+        if (state.entries.isNotEmpty()) {
+            val atBottom = listState.firstVisibleItemIndex >= state.entries.size - 3
+            if (atBottom) {
+                listState.animateScrollToItem(state.entries.size - 1)
             }
         }
     }
@@ -141,45 +160,31 @@ fun ScrcpyLogViewer(
             verticalAlignment = Alignment.CenterVertically
         ) {
             FilterChip(
-                selected = selectedChip == LogChip.CLIENT,
-                onClick = { selectedChip = LogChip.CLIENT },
+                selected = state.selectedChip == ScrcpyLogChip.CLIENT,
+                onClick = { actions.onSelectChip(ScrcpyLogChip.CLIENT) },
                 label = { Text(stringResource(R.string.scrcpy_logs_client)) }
             )
             FilterChip(
-                selected = selectedChip == LogChip.SERVER,
-                onClick = { selectedChip = LogChip.SERVER },
+                selected = state.selectedChip == ScrcpyLogChip.SERVER,
+                onClick = { actions.onSelectChip(ScrcpyLogChip.SERVER) },
                 label = { Text(stringResource(R.string.scrcpy_logs_server)) }
             )
 
             Spacer(Modifier.weight(1f))
 
-            IconButton(onClick = {
-                val tag = if (selectedChip == LogChip.CLIENT) TAG_CLIENT else TAG_SERVER
-                val text = AppLogger.export(tag)
-                val clip = ClipData.newPlainText("scrcpy_${tag.lowercase()}_logs", text)
-                clipboardManager?.setPrimaryClip(clip)
-                copySuccess = true
-            }) {
+            IconButton(onClick = actions.onCopyLogs) {
                 Icon(Icons.Filled.ContentCopy, contentDescription = stringResource(R.string.cd_copy_logs_to_clipboard))
             }
 
-            IconButton(onClick = {
-                AppLogger.clear(if (selectedChip == LogChip.CLIENT) TAG_CLIENT else TAG_SERVER)
-            }) {
+            IconButton(onClick = actions.onClearLogs) {
                 Icon(Icons.Filled.Clear, contentDescription = stringResource(R.string.cd_clear_logs))
             }
 
             IconButton(
-                enabled = !isExporting,
-                onClick = {
-                    isExporting = true
-                    exportError = null
-                    exportSuccess = false
-                    val filename = "scrcpy_logs_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.zip"
-                    createDocumentLauncher.launch(filename)
-                }
+                enabled = !state.isExporting,
+                onClick = actions.onExportLogs
             ) {
-                if (isExporting) {
+                if (state.isExporting) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
                     Icon(Icons.Filled.FileDownload, contentDescription = stringResource(R.string.cd_export_logs_zip))
@@ -187,15 +192,20 @@ fun ScrcpyLogViewer(
             }
         }
 
-        if (exportError != null) {
+        val exportErrorText = state.exportError ?: if (state.exportErrorUseDefault) {
+            stringResource(R.string.scrcpy_logs_export_failed)
+        } else {
+            null
+        }
+        if (exportErrorText != null) {
             Text(
-                exportError!!,
+                exportErrorText,
                 color = MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
         }
-        if (exportSuccess) {
+        if (state.exportSuccess) {
             Text(
                 stringResource(R.string.scrcpy_logs_exported),
                 color = MaterialTheme.colorScheme.primary,
@@ -203,7 +213,7 @@ fun ScrcpyLogViewer(
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
         }
-        if (copySuccess) {
+        if (state.copySuccess) {
             Text(
                 "Copied to clipboard",
                 color = MaterialTheme.colorScheme.primary,
@@ -214,7 +224,7 @@ fun ScrcpyLogViewer(
 
         HorizontalDivider()
 
-        if (entries.isEmpty()) {
+        if (state.entries.isEmpty()) {
             Box(
                 modifier = Modifier.fillMaxSize().padding(24.dp),
                 contentAlignment = Alignment.Center
@@ -233,8 +243,8 @@ fun ScrcpyLogViewer(
                     .background(Color.Black)
                     .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                items(entries, key = { it.timestamp.toString() + it.message.hashCode() }) { entry ->
-                    LogLine(entry, jetBrainsMonoFont)
+                items(state.entries, key = { it.timestamp.toString() + it.message.hashCode() }) { entry ->
+                    LogLine(entry, logFontFamily)
                 }
             }
         }
@@ -263,11 +273,11 @@ private fun writeLogsZipToUri(context: Context, uri: Uri, activeConn: DeviceConn
     context.contentResolver.openOutputStream(uri)?.use { out ->
         ZipOutputStream(out).use { zos ->
             zos.putNextEntry(ZipEntry("client_logs.txt"))
-            zos.write(AppLogger.export(TAG_CLIENT).toByteArray(Charsets.UTF_8))
+            zos.write(AppLogger.export(SCRCPY_LOG_TAG_CLIENT).toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
             zos.putNextEntry(ZipEntry("server_logs.txt"))
-            zos.write(AppLogger.export(TAG_SERVER).toByteArray(Charsets.UTF_8))
+            zos.write(AppLogger.export(SCRCPY_LOG_TAG_SERVER).toByteArray(Charsets.UTF_8))
             zos.closeEntry()
 
             zos.putNextEntry(ZipEntry("device_info.json"))
