@@ -1,9 +1,10 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.filemanager
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import android.widget.Toast
-import io.github.rhythmcache.dioxamine.core.FileUtils
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,8 +17,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
@@ -34,404 +33,267 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
-import io.github.rhythmcache.dioxamine.core.AppLogger
-import io.github.rhythmcache.dioxamine.core.Constants
+import io.github.rhythmcache.dioxamine.core.DeviceConnection
 import io.github.rhythmcache.dioxamine.core.formatFileSize
-import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
-data class RemoteFileItem(
-    val name: String,
-    val path: String,
-    val isDirectory: Boolean,
-    val isSymlink: Boolean = false,
-    val isParentDir: Boolean = false,
-    val size: Long = 0L,
-    val permissions: String = "",
-    val mtime: Long = 0L,
-    val symlinkTarget: String? = null,
-    val hasWarnError: Boolean = false,
-    val warnErrorMsg: String? = null,
-    var isPendingUpload: Boolean = false,
-    var isUploading: Boolean = false,
-    var isDownloading: Boolean = false,
-    var uploadProgress: Float = 0f,
-    var downloadProgress: Float = 0f
-)
-
-private enum class ActiveDialog { NONE, PROPERTIES, CREATE_FOLDER, RENAME, DELETE }
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FileManagerScreen(
     vm: AdbViewModel,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
+    val activityOwner: ViewModelStoreOwner = remember(context) {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is ComponentActivity) break
+            current = current.baseContext
+        }
+        current as? ViewModelStoreOwner
+    } ?: checkNotNull(LocalViewModelStoreOwner.current)
+    val screenOwner = rememberViewModelStoreOwner()
+    val activeDeviceId = vm.activeDeviceId
     val client = vm.activeClient()
+    val activeConn = vm.devices[activeDeviceId]
 
-    var currentPath by remember { mutableStateOf("/sdcard") }
-    var fileList by remember { mutableStateOf<List<RemoteFileItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var isDirectoryWritable by remember { mutableStateOf(true) }
-    var searchQuery by remember { mutableStateOf("") }
-    var isSearching by remember { mutableStateOf(false) }
+    CompositionLocalProvider(LocalViewModelStoreOwner provides screenOwner) {
+        FileManagerRoute(
+            activityOwner = activityOwner,
+            activeDeviceId = activeDeviceId,
+            client = client,
+            activeConn = activeConn,
+            daemonScope = vm.viewModelScope,
+            onBack = onBack
+        )
+    }
+}
 
-    var selectedItem by remember { mutableStateOf<RemoteFileItem?>(null) }
-    var activeDialog by remember { mutableStateOf(ActiveDialog.NONE) }
-    var dialogInputValue by remember { mutableStateOf("") }
-    var isOperating by remember { mutableStateOf(false) }
-    var dxlsDaemonStarted by remember { mutableStateOf(false) }
-
-    var pendingDownloadFile by remember { mutableStateOf<RemoteFileItem?>(null) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            if (client != null) {
-                vm.viewModelScope.launch(Dispatchers.IO) {
-                    runCatching {
-                        val shutdownStream = client.open("localabstract:dxls")
-                        val req = JSONObject().put("cmd", "shutdown").toString() + "\n"
-                        shutdownStream.write(req.toByteArray(Charsets.UTF_8))
-                        shutdownStream.close()
+@Composable
+private fun FileManagerRoute(
+    activityOwner: ViewModelStoreOwner,
+    activeDeviceId: String?,
+    client: AdbClient?,
+    activeConn: DeviceConnection?,
+    daemonScope: CoroutineScope,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val fmVm: FileManagerViewModel = viewModel()
+    val opsVm: FileManagerOperationsViewModel = viewModel(viewModelStoreOwner = activityOwner)
+    val rawUiState by fmVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val toastEvent by fmVm.toastEvent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val activeTransfer by opsVm.activeTransfer.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val transferEvent by opsVm.latestEvent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val uiState = remember(rawUiState, activeDeviceId, activeTransfer) {
+        val transfer = activeTransfer
+        val updatedList = if (transfer != null && transfer.deviceId == activeDeviceId) {
+            val exists = rawUiState.fileList.any { it.path == transfer.remotePath }
+            val mapped = rawUiState.fileList.map { item ->
+                if (item.path == transfer.remotePath) {
+                    when (transfer.kind) {
+                        FileTransferKind.UPLOAD -> item.copy(isUploading = true, uploadProgress = transfer.progress)
+                        FileTransferKind.DOWNLOAD -> item.copy(isDownloading = true, downloadProgress = transfer.progress)
                     }
+                } else {
+                    item
                 }
             }
-        }
-    }
-
-    fun ensureNativeDaemon(onReady: () -> Unit) {
-        if (client == null) return
-
-        coroutineScope.launch(Dispatchers.IO) {
-            runCatching {
-                var daemonReady = false
-                try {
-                    val pingStream = client.open("localabstract:dxls")
-                    pingStream.close()
-                    daemonReady = true
-                } catch (_: Exception) {
-                }
-
-                if (!daemonReady) {
-                    val abiStream = client.open("shell:getprop ro.product.cpu.abi")
-                    val buf = ByteArray(128)
-                    val n = abiStream.read(buf)
-                    val rawAbi = if (n > 0) String(buf, 0, n, Charsets.UTF_8).trim() else "arm64-v8a"
-                    abiStream.close()
-
-                    val abi = when {
-                        rawAbi.startsWith("arm64") || rawAbi.contains("aarch64") -> "arm64-v8a"
-                        rawAbi.startsWith("arm") || rawAbi.contains("v7a") -> "armeabi-v7a"
-                        rawAbi.contains("x86_64") -> "x86_64"
-                        rawAbi.contains("x86") -> "x86"
-                        else -> "arm64-v8a"
-                    }
-
-                    val assetPath = "dxls/dxls-$abi"
-                    context.assets.open(assetPath).use { input ->
-                        client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/dxls", mode = 493) // 493 = octal 0755
-                    }
-
-                    val chmodStream = client.open("shell:chmod 755 ${Constants.DEVICE_TMP_DIR}/dxls")
-                    chmodStream.close()
-
-                    vm.viewModelScope.launch(Dispatchers.IO) {
-                        runCatching {
-                            val daemonExecStream = client.open("shell:${Constants.DEVICE_TMP_DIR}/dxls")
-                            val buf = ByteArray(1024)
-                            while (daemonExecStream.read(buf) != -1) { }
-                            daemonExecStream.close()
-                        }
-                    }
-
-                    for (i in 1..10) {
-                        kotlinx.coroutines.delay(100)
-                        try {
-                            val testStream = client.open("localabstract:dxls")
-                            testStream.close()
-                            daemonReady = true
-                            break
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-
-                dxlsDaemonStarted = daemonReady
-                if (!daemonReady) throw Exception("Failed to connect to dxls socket server @dxls")
-            }.onSuccess {
-                withContext(Dispatchers.Main) { onReady() }
-            }.onFailure { err ->
-                withContext(Dispatchers.Main) {
-                    errorMessage = "Failed to start dxls daemon: ${err.message}"
-                    isLoading = false
-                }
+            if (!exists && transfer.kind == FileTransferKind.UPLOAD && transfer.remoteDir == rawUiState.currentPath) {
+                mapped + RemoteFileItem(
+                    name = transfer.fileName,
+                    path = transfer.remotePath,
+                    isDirectory = false,
+                    isPendingUpload = true,
+                    isUploading = true,
+                    uploadProgress = transfer.progress
+                )
+            } else {
+                mapped
             }
+        } else {
+            rawUiState.fileList
         }
-    }
-
-    fun loadDirectory(targetPath: String) {
-        if (client == null) return
-        isLoading = true
-        errorMessage = null
-
-        ensureNativeDaemon {
-            coroutineScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val cleanPath = targetPath.trimEnd('/')
-                    val cmdPath = if (cleanPath.isEmpty()) "/" else cleanPath
-
-                    val stream = client.open("localabstract:dxls")
-                    val jsonReq = JSONObject().put("cmd", "list").put("path", cmdPath).toString() + "\n"
-                    stream.write(jsonReq.toByteArray(Charsets.UTF_8))
-
-                    val buf = ByteArray(16384)
-                    val sb = StringBuilder()
-                    while (true) {
-                        val n = stream.read(buf)
-                        if (n == -1) break
-                        sb.append(String(buf, 0, n, Charsets.UTF_8))
-                        if (sb.contains("\"type\":\"done\"")) break
-                    }
-                    stream.close()
-
-                    val rawLines = sb.toString().lines()
-                    val parsedItems = mutableListOf<RemoteFileItem>()
-                    var isWritable = true
-                    var metaError: String? = null
-
-                    for (line in rawLines) {
-                        val trimmed = line.trim()
-                        if (trimmed.isEmpty()) continue
-
-                        runCatching {
-                            val json = JSONObject(trimmed)
-                            when (json.optString("type")) {
-                                "meta" -> {
-                                    val readable = json.optBoolean("readable", true)
-                                    isWritable = json.optBoolean("writable", true)
-                                    if (!readable) {
-                                        metaError = "Permission Denied: Directory is not readable"
-                                    } else if (!json.isNull("error")) {
-                                        metaError = json.optString("error")
-                                    }
-                                }
-                                "entry" -> {
-                                    val name = json.getString("name")
-                                    val ftype = json.getString("ftype")
-                                    val isDir = ftype == "dir"
-                                    val isSym = ftype == "symlink"
-                                    val targetIsDir = json.optBoolean("target_is_dir", isDir)
-                                    val size = json.optLong("size", 0L)
-                                    val mtime = json.optLong("mtime", 0L)
-                                    val mode = json.optString("mode", "")
-                                    val symlinkTarget = if (!json.isNull("symlink_target")) json.optString("symlink_target") else null
-
-                                    val fullPath = if (cmdPath == "/") "/$name" else "$cmdPath/$name"
-                                    parsedItems.add(
-                                        RemoteFileItem(
-                                            name = name,
-                                            path = fullPath,
-                                            isDirectory = targetIsDir,
-                                            isSymlink = isSym,
-                                            size = size,
-                                            permissions = mode,
-                                            mtime = mtime,
-                                            symlinkTarget = symlinkTarget
-                                        )
-                                    )
-                                }
-                                "warn" -> {
-                                    val name = json.optString("name", "")
-                                    val err = json.optString("error", "Access Error")
-                                    if (name.isNotEmpty()) {
-                                        val fullPath = if (cmdPath == "/") "/$name" else "$cmdPath/$name"
-                                        parsedItems.add(
-                                            RemoteFileItem(
-                                                name = name,
-                                                path = fullPath,
-                                                isDirectory = false,
-                                                hasWarnError = true,
-                                                warnErrorMsg = err
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (metaError != null) {
-                        throw Exception(metaError)
-                    }
-
-                    val sorted = parsedItems.sortedWith(
-                        compareByDescending<RemoteFileItem> { it.isDirectory }.thenBy { it.name.lowercase() }
-                    )
-
-                    val finalList = mutableListOf<RemoteFileItem>()
-                    if (cmdPath != "/") {
-                        val parentPath = if (cmdPath.substringBeforeLast('/').isEmpty()) "/" else cmdPath.substringBeforeLast('/')
-                        finalList.add(
-                            RemoteFileItem(
-                                name = "..",
-                                path = parentPath,
-                                isDirectory = true,
-                                isParentDir = true
-                            )
-                        )
-                    }
-                    finalList.addAll(sorted)
-
-                    withContext(Dispatchers.Main) {
-                        currentPath = cmdPath
-                        fileList = finalList
-                        isDirectoryWritable = isWritable
-                        isLoading = false
-                    }
-                }.onFailure { err ->
-                    withContext(Dispatchers.Main) {
-                        errorMessage = err.message ?: "Failed to list directory"
-                        isLoading = false
-                    }
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(currentPath) {
-        if (fileList.isEmpty() && !isLoading) {
-            loadDirectory(currentPath)
-        }
+        rawUiState.copy(
+            activeDeviceId = activeDeviceId,
+            fileList = updatedList,
+            activeTransfer = transfer
+        )
     }
 
     val pushLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
-        if (uris.isEmpty() || client == null) return@rememberLauncherForActivityResult
-
-        coroutineScope.launch(Dispatchers.IO) {
-            for (uri in uris) {
-                val (fileName, fileSize) = FileUtils.resolveNameAndSize(
-                    context,
-                    uri,
-                    defaultName = "file_${System.currentTimeMillis()}"
-                )
-
-                val remoteDest = if (currentPath == "/") "/$fileName" else "$currentPath/$fileName"
-                val pendingItem = RemoteFileItem(
-                    name = fileName,
-                    path = remoteDest,
-                    isDirectory = false,
-                    size = fileSize,
-                    isPendingUpload = true,
-                    isUploading = true
-                )
-
-                withContext(Dispatchers.Main) {
-                    fileList = fileList + pendingItem
-                }
-
-                runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                        client.sync.push(
-                            input = inputStream,
-                            remotePath = remoteDest,
-                            onProgress = { bytesDone ->
-                                if (fileSize > 0) {
-                                    pendingItem.uploadProgress = (bytesDone.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
-                                }
-                            }
-                        )
-                    }
-                }.onSuccess {
-                    withContext(Dispatchers.Main) {
-                        pendingItem.isUploading = false
-                        pendingItem.isPendingUpload = false
-                    }
-                }.onFailure { err ->
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(context, context.getString(R.string.file_manager_upload_failed, fileName, err.message ?: ""), Toast.LENGTH_LONG).show()
-                        fileList = fileList.filter { it.path != remoteDest }
-                    }
-                }
-            }
-            withContext(Dispatchers.Main) {
-                loadDirectory(currentPath)
-            }
-        }
-    }
-
-    fun handlePushClick() {
-        if (!isDirectoryWritable) {
-            Toast.makeText(context, context.getString(R.string.file_manager_write_denied), Toast.LENGTH_LONG).show()
-        } else {
-            pushLauncher.launch(arrayOf("*/*"))
-        }
+        opsVm.startPendingUpload(context.applicationContext, uris)
     }
 
     val pullLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { localUri: Uri? ->
-        val item = pendingDownloadFile
-        if (localUri == null || item == null || client == null) return@rememberLauncherForActivityResult
-
-        coroutineScope.launch(Dispatchers.IO) {
-            withContext(Dispatchers.Main) {
-                item.isDownloading = true
-            }
-
-            runCatching {
-                context.contentResolver.openOutputStream(localUri)?.use { outputStream ->
-                    client.sync.pull(
-                        remotePath = item.path,
-                        output = outputStream,
-                        onProgress = { bytesDone ->
-                            if (item.size > 0) {
-                                item.downloadProgress = (bytesDone.toFloat() / item.size.toFloat()).coerceIn(0f, 1f)
-                            }
-                        }
-                    )
-                }
-            }.onSuccess {
-                withContext(Dispatchers.Main) {
-                    item.isDownloading = false
-                    Toast.makeText(context, context.getString(R.string.file_manager_download_success, item.name), Toast.LENGTH_SHORT).show()
-                }
-            }.onFailure { err ->
-                withContext(Dispatchers.Main) {
-                    item.isDownloading = false
-                    Toast.makeText(context, context.getString(R.string.file_manager_download_failed, err.message ?: ""), Toast.LENGTH_LONG).show()
-                }
-            }
-        }
+        opsVm.startPendingDownload(context.applicationContext, localUri)
     }
 
-    val filteredList = remember(fileList, searchQuery) {
-        if (searchQuery.isEmpty()) fileList
-        else fileList.filter { it.isParentDir || it.name.contains(searchQuery, ignoreCase = true) }
+    LaunchedEffect(activeDeviceId, client, activeConn?.supportsShellV2, activeConn?.label) {
+        opsVm.clearPendingForDeviceChange(activeDeviceId, client)
+        val bridge = if (activeDeviceId != null && client != null && activeConn != null) {
+            AdbFileManagerClientBridge(
+                deviceId = activeDeviceId,
+                deviceLabel = activeConn.label,
+                client = client,
+                supportsShellV2 = activeConn.supportsShellV2
+            )
+        } else {
+            null
+        }
+        fmVm.updateConnection(bridge, context.applicationContext, daemonScope)
+    }
+
+    LaunchedEffect(transferEvent, activeDeviceId) {
+        val event = transferEvent ?: return@LaunchedEffect
+        when (event) {
+            is FileTransferEvent.UploadFinished -> {
+                if (event.deviceId == activeDeviceId && fmVm.uiState.value.currentPath == event.remoteDir) {
+                    fmVm.loadDirectory(event.remoteDir, context.applicationContext)
+                }
+                for ((fileName, error) in event.failures) {
+                    Toast.makeText(
+                        context,
+                        "${context.getString(R.string.file_manager_upload_failed, fileName, error)} (${event.deviceLabel})",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                if (event.failures.isEmpty() && event.lastSucceededName != null) {
+                    Toast.makeText(
+                        context,
+                        "${context.getString(R.string.file_manager_upload_success, event.lastSucceededName)} (${event.deviceLabel})",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            is FileTransferEvent.DownloadSucceeded -> {
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.file_manager_download_success, event.fileName)} (${event.deviceLabel})",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            is FileTransferEvent.DownloadFailed -> {
+                Toast.makeText(
+                    context,
+                    "${context.getString(R.string.file_manager_download_failed, event.error)} (${event.deviceLabel})",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            is FileTransferEvent.TransferCancelledDeviceChanged -> {
+                Toast.makeText(
+                    context,
+                    context.getString(R.string.file_manager_transfer_device_changed),
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        opsVm.consumeEvent(event.id)
+    }
+
+    LaunchedEffect(toastEvent) {
+        val event = toastEvent ?: return@LaunchedEffect
+        val message = when (event) {
+            is FileManagerToast.Resource -> {
+                if (event.formatArgs.isEmpty()) {
+                    context.getString(event.resId)
+                } else {
+                    context.getString(event.resId, *event.formatArgs.toTypedArray())
+                }
+            }
+            is FileManagerToast.Text -> event.message
+        }
+        Toast.makeText(
+            context,
+            message,
+            if (event.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+        ).show()
+        fmVm.consumeToast(event.id)
     }
 
     BackHandler {
-        if (activeDialog != ActiveDialog.NONE) {
-            activeDialog = ActiveDialog.NONE
-        } else if (isSearching) {
-            isSearching = false
-            searchQuery = ""
-        } else if (currentPath != "/sdcard" && currentPath != "/") {
-            val parent = java.io.File(currentPath).parent ?: "/sdcard"
-            loadDirectory(parent)
-        } else {
-            onBack()
-        }
+        fmVm.handleBack(onBack, context.applicationContext)
     }
+
+    val actions = remember(fmVm, opsVm, context, onBack, activeDeviceId, client, activeConn?.label) {
+        FileManagerActions(
+            onBack = onBack,
+            onNavigate = { path -> fmVm.loadDirectory(path, context.applicationContext) },
+            onRefresh = { fmVm.loadDirectory(fmVm.uiState.value.currentPath, context.applicationContext) },
+            onToggleSearch = { fmVm.toggleSearch() },
+            onSearchQueryChange = { query -> fmVm.updateSearchQuery(query) },
+            onClearSearch = { fmVm.clearSearch() },
+            onPushClick = {
+                if (activeDeviceId == null || client == null || activeConn == null) return@FileManagerActions
+                if (!fmVm.uiState.value.isDirectoryWritable) {
+                    Toast.makeText(context, context.getString(R.string.file_manager_write_denied), Toast.LENGTH_LONG).show()
+                    return@FileManagerActions
+                }
+                val handle = AdbFileTransferTargetHandle(activeDeviceId, activeConn.label, client)
+                if (opsVm.setPendingUpload(handle, fmVm.uiState.value.currentPath)) {
+                    pushLauncher.launch(arrayOf("*/*"))
+                } else {
+                    Toast.makeText(context, context.getString(R.string.file_manager_transfer_in_progress), Toast.LENGTH_SHORT).show()
+                }
+            },
+            onOpenCreateFolderDialog = { fmVm.openCreateFolderDialog() },
+            onDialogInputChange = { value -> fmVm.updateDialogInput(value) },
+            onConfirmCreateFolder = { fmVm.confirmCreateFolder(context.applicationContext) },
+            onConfirmRename = { fmVm.confirmRename(context.applicationContext) },
+            onConfirmDelete = { fmVm.confirmDelete(context.applicationContext) },
+            onDismissDialog = { fmVm.dismissDialog() },
+            onItemClick = { item ->
+                if (item.isDirectory) {
+                    fmVm.loadDirectory(item.path, context.applicationContext)
+                } else {
+                    fmVm.openPropertiesDialog(item)
+                }
+            },
+            onOpenProperties = { item -> fmVm.openPropertiesDialog(item) },
+            onDownloadItem = { item ->
+                if (item.isDirectory) {
+                    Toast.makeText(context, context.getString(R.string.file_manager_folder_download_unsupported), Toast.LENGTH_SHORT).show()
+                    return@FileManagerActions
+                }
+                if (activeDeviceId == null || client == null || activeConn == null) return@FileManagerActions
+                val handle = AdbFileTransferTargetHandle(activeDeviceId, activeConn.label, client)
+                if (opsVm.setPendingDownload(handle, item)) {
+                    pullLauncher.launch(item.name)
+                } else {
+                    Toast.makeText(context, context.getString(R.string.file_manager_transfer_in_progress), Toast.LENGTH_SHORT).show()
+                }
+            },
+            onOpenRenameDialog = { item -> fmVm.openRenameDialog(item) },
+            onOpenDeleteDialog = { item -> fmVm.openDeleteDialog(item) }
+        )
+    }
+
+    FileManagerContent(
+        state = uiState,
+        actions = actions
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun FileManagerContent(
+    state: FileManagerUiState,
+    actions: FileManagerActions
+) {
+    val filteredList = state.filteredList
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -441,32 +303,31 @@ fun FileManagerScreen(
                 title = {
                     Column {
                         Text(stringResource(R.string.file_manager_title), style = MaterialTheme.typography.titleMedium)
-                        Text(currentPath, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            state.currentPath,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = actions.onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                     }
                 },
                 actions = {
-                    IconButton(onClick = { isSearching = !isSearching }) {
+                    IconButton(onClick = actions.onToggleSearch) {
                         Icon(Icons.Filled.Search, contentDescription = null)
                     }
-                    IconButton(onClick = { handlePushClick() }) {
+                    IconButton(onClick = actions.onPushClick) {
                         Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.file_manager_push_file))
                     }
-                    IconButton(onClick = {
-                        if (!isDirectoryWritable) {
-                            Toast.makeText(context, context.getString(R.string.file_manager_write_denied), Toast.LENGTH_LONG).show()
-                        } else {
-                            dialogInputValue = ""
-                            activeDialog = ActiveDialog.CREATE_FOLDER
-                        }
-                    }) {
+                    IconButton(onClick = actions.onOpenCreateFolderDialog) {
                         Icon(Icons.Filled.CreateNewFolder, contentDescription = stringResource(R.string.file_manager_new_folder))
                     }
-                    IconButton(onClick = { loadDirectory(currentPath) }) {
+                    IconButton(onClick = actions.onRefresh) {
                         Icon(Icons.Filled.Refresh, contentDescription = stringResource(R.string.cd_refresh))
                     }
                 }
@@ -479,21 +340,21 @@ fun FileManagerScreen(
                 .padding(padding)
         ) {
             BreadcrumbBar(
-                currentPath = currentPath,
-                onNavigate = { loadDirectory(it) }
+                currentPath = state.currentPath,
+                onNavigate = actions.onNavigate
             )
 
-            if (isSearching) {
+            if (state.isSearching) {
                 OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
+                    value = state.searchQuery,
+                    onValueChange = actions.onSearchQueryChange,
                     placeholder = { Text(stringResource(R.string.file_manager_search_hint)) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
+                        if (state.searchQuery.isNotEmpty()) {
+                            IconButton(onClick = actions.onClearSearch) {
                                 Icon(Icons.Filled.Close, contentDescription = null)
                             }
                         }
@@ -501,21 +362,50 @@ fun FileManagerScreen(
                 )
             }
 
-            if (isLoading) {
+            if (state.isLoading) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            if (errorMessage != null) {
+            state.activeTransfer?.let { transfer ->
+                val transferText = when (transfer.kind) {
+                    FileTransferKind.UPLOAD -> stringResource(R.string.file_manager_uploading, transfer.fileName, transfer.deviceLabel)
+                    FileTransferKind.DOWNLOAD -> stringResource(R.string.file_manager_downloading, transfer.fileName, transfer.deviceLabel)
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = transferText,
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { transfer.progress },
+                        modifier = Modifier.fillMaxWidth().height(3.dp)
+                    )
+                }
+            }
+
+            if (state.error != null) {
+                val errorText = when (state.error) {
+                    is FileManagerError.Resource -> stringResource(state.error.resId)
+                    is FileManagerError.Text -> state.error.message
+                }
                 Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(errorMessage!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                        Text(errorText, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(8.dp))
-                        Button(onClick = { loadDirectory(currentPath) }) {
+                        Button(onClick = actions.onRefresh) {
                             Text(stringResource(R.string.file_manager_retry))
                         }
                     }
                 }
-            } else if (filteredList.isEmpty() && !isLoading) {
+            } else if (filteredList.isEmpty() && !state.isLoading) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.file_manager_empty), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -524,51 +414,29 @@ fun FileManagerScreen(
                     items(filteredList, key = { it.path }) { item ->
                         FileItemRow(
                             item = item,
-                            onClick = {
-                                if (item.isDirectory) {
-                                    loadDirectory(item.path)
-                                } else {
-                                    selectedItem = item
-                                    activeDialog = ActiveDialog.PROPERTIES
-                                }
-                            },
-                            onProperties = {
-                                selectedItem = item
-                                activeDialog = ActiveDialog.PROPERTIES
-                            },
-                            onDownload = {
-                                selectedItem = item
-                                if (item.isDirectory) {
-                                    Toast.makeText(context, context.getString(R.string.file_manager_folder_download_unsupported), Toast.LENGTH_SHORT).show()
-                                } else {
-                                    pendingDownloadFile = item
-                                    pullLauncher.launch(item.name)
-                                }
-                            },
-                            onRename = {
-                                selectedItem = item
-                                dialogInputValue = item.path
-                                activeDialog = ActiveDialog.RENAME
-                            },
-                            onDelete = {
-                                selectedItem = item
-                                activeDialog = ActiveDialog.DELETE
-                            }
+                            onClick = { actions.onItemClick(item) },
+                            onProperties = { actions.onOpenProperties(item) },
+                            onDownload = { actions.onDownloadItem(item) },
+                            onRename = { actions.onOpenRenameDialog(item) },
+                            onDelete = { actions.onOpenDeleteDialog(item) }
                         )
-                        HorizontalDivider(modifier = Modifier.padding(start = 56.dp), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 56.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+                        )
                     }
                 }
             }
         }
     }
 
-    if (activeDialog == ActiveDialog.PROPERTIES && selectedItem != null) {
-        val item = selectedItem!!
+    if (state.activeDialog == ActiveFileDialog.PROPERTIES && state.selectedItem != null) {
+        val item = state.selectedItem
         val typeDir = stringResource(R.string.file_manager_prop_type_dir)
         val typeFile = stringResource(R.string.file_manager_prop_type_file)
         val typeSym = stringResource(R.string.file_manager_prop_type_symlink, if (item.isDirectory) typeDir else typeFile)
         AlertDialog(
-            onDismissRequest = { activeDialog = ActiveDialog.NONE },
+            onDismissRequest = actions.onDismissDialog,
             title = { Text(stringResource(R.string.file_manager_properties_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -578,29 +446,32 @@ fun FileManagerScreen(
                     if (item.isSymlink && item.symlinkTarget != null) {
                         PropertyRow(stringResource(R.string.file_manager_prop_link_target), "${item.path} -> ${item.symlinkTarget}")
                     }
-                    if (!item.isDirectory) PropertyRow(stringResource(R.string.file_manager_prop_size), "${formatFileSize(item.size)} (${item.size} bytes)")
+                    if (!item.isDirectory) PropertyRow(
+                        stringResource(R.string.file_manager_prop_size),
+                        stringResource(R.string.file_manager_prop_size_bytes, formatFileSize(item.size), item.size)
+                    )
                     if (item.permissions.isNotEmpty()) PropertyRow(stringResource(R.string.file_manager_prop_mode), item.permissions)
                 }
             },
             confirmButton = {
-                TextButton(onClick = { activeDialog = ActiveDialog.NONE }) {
+                TextButton(onClick = actions.onDismissDialog) {
                     Text(stringResource(R.string.btn_close))
                 }
             }
         )
     }
 
-    if (activeDialog == ActiveDialog.CREATE_FOLDER) {
+    if (state.activeDialog == ActiveFileDialog.CREATE_FOLDER) {
         AlertDialog(
-            onDismissRequest = { activeDialog = ActiveDialog.NONE },
+            onDismissRequest = actions.onDismissDialog,
             title = { Text(stringResource(R.string.file_manager_create_folder_title)) },
             text = {
                 Column {
                     Text(stringResource(R.string.file_manager_create_folder_msg), style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = dialogInputValue,
-                        onValueChange = { dialogInputValue = it },
+                        value = state.dialogInputValue,
+                        onValueChange = actions.onDialogInputChange,
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -609,49 +480,32 @@ fun FileManagerScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = dialogInputValue.isNotBlank() && !isOperating,
-                    onClick = {
-                        val name = dialogInputValue.trim()
-                        if (name.isNotEmpty() && client != null) {
-                            isOperating = true
-                            coroutineScope.launch(Dispatchers.IO) {
-                                val target = if (currentPath == "/") "/$name" else "$currentPath/$name"
-                                runCatching {
-                                    val stream = client.open("shell:mkdir -p '$target'")
-                                    stream.close()
-                                }
-                                withContext(Dispatchers.Main) {
-                                    isOperating = false
-                                    activeDialog = ActiveDialog.NONE
-                                    loadDirectory(currentPath)
-                                }
-                            }
-                        }
-                    }
+                    enabled = state.dialogInputValue.isNotBlank() && !state.isOperating,
+                    onClick = actions.onConfirmCreateFolder
                 ) {
                     Text(stringResource(R.string.file_manager_create))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { activeDialog = ActiveDialog.NONE }) {
+                TextButton(onClick = actions.onDismissDialog) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             }
         )
     }
 
-    if (activeDialog == ActiveDialog.RENAME && selectedItem != null) {
-        val item = selectedItem!!
+    if (state.activeDialog == ActiveFileDialog.RENAME && state.selectedItem != null) {
+        val item = state.selectedItem
         AlertDialog(
-            onDismissRequest = { activeDialog = ActiveDialog.NONE },
+            onDismissRequest = actions.onDismissDialog,
             title = { Text(stringResource(R.string.file_manager_rename_title)) },
             text = {
                 Column {
                     Text(stringResource(R.string.file_manager_rename_msg), style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = dialogInputValue,
-                        onValueChange = { dialogInputValue = it },
+                        value = state.dialogInputValue,
+                        onValueChange = actions.onDialogInputChange,
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
@@ -660,70 +514,39 @@ fun FileManagerScreen(
             },
             confirmButton = {
                 TextButton(
-                    enabled = dialogInputValue.isNotBlank() && dialogInputValue != item.path && !isOperating,
-                    onClick = {
-                        val newPath = dialogInputValue.trim()
-                        if (newPath.isNotEmpty() && client != null) {
-                            isOperating = true
-                            coroutineScope.launch(Dispatchers.IO) {
-                                runCatching {
-                                    val stream = client.open("shell:mv '${item.path}' '$newPath'")
-                                    stream.close()
-                                }
-                                withContext(Dispatchers.Main) {
-                                    isOperating = false
-                                    activeDialog = ActiveDialog.NONE
-                                    loadDirectory(currentPath)
-                                }
-                            }
-                        }
-                    }
+                    enabled = state.dialogInputValue.isNotBlank() && state.dialogInputValue != item.path && !state.isOperating,
+                    onClick = actions.onConfirmRename
                 ) {
                     Text(stringResource(R.string.file_manager_rename))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { activeDialog = ActiveDialog.NONE }) {
+                TextButton(onClick = actions.onDismissDialog) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             }
         )
     }
 
-    if (activeDialog == ActiveDialog.DELETE && selectedItem != null) {
-        val item = selectedItem!!
+    if (state.activeDialog == ActiveFileDialog.DELETE && state.selectedItem != null) {
+        val item = state.selectedItem
         AlertDialog(
-            onDismissRequest = { activeDialog = ActiveDialog.NONE },
+            onDismissRequest = actions.onDismissDialog,
             title = { Text(stringResource(R.string.file_manager_delete_title)) },
             text = {
                 Text(stringResource(R.string.file_manager_delete_msg, item.name))
             },
             confirmButton = {
                 TextButton(
-                    enabled = !isOperating,
+                    enabled = !state.isOperating,
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                    onClick = {
-                        if (client != null) {
-                            isOperating = true
-                            coroutineScope.launch(Dispatchers.IO) {
-                                runCatching {
-                                    val stream = client.open("shell:rm -rf '${item.path}'")
-                                    stream.close()
-                                }
-                                withContext(Dispatchers.Main) {
-                                    isOperating = false
-                                    activeDialog = ActiveDialog.NONE
-                                    loadDirectory(currentPath)
-                                }
-                            }
-                        }
-                    }
+                    onClick = actions.onConfirmDelete
                 ) {
                     Text(stringResource(R.string.file_manager_action_delete))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { activeDialog = ActiveDialog.NONE }) {
+                TextButton(onClick = actions.onDismissDialog) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             }
@@ -860,7 +683,7 @@ private fun FileItemRow(
                         Spacer(Modifier.height(2.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (item.hasWarnError) {
-                                Text(item.warnErrorMsg ?: "Access Denied", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                Text(item.warnErrorMsg ?: stringResource(R.string.file_manager_access_denied), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
                             } else {
                                 if (item.isSymlink && item.symlinkTarget != null) {
                                     Text("-> ${item.symlinkTarget}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
