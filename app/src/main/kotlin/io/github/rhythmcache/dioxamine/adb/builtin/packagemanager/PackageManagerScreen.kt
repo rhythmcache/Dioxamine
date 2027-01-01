@@ -93,10 +93,10 @@ private fun PackageManagerRoute(
     val context = LocalContext.current
     val pkgVm: PackageManagerViewModel = viewModel()
     val opsVm: PackageManagerOperationsViewModel = viewModel(viewModelStoreOwner = activityOwner)
-    val uiState by pkgVm.uiState.collectAsStateWithLifecycle(Dispatchers.Main.immediate)
-    val toastEvent by pkgVm.toastEvent.collectAsStateWithLifecycle(Dispatchers.Main.immediate)
-    val activeOperation by opsVm.activeOperation.collectAsStateWithLifecycle(Dispatchers.Main.immediate)
-    val operationEvent by opsVm.latestEvent.collectAsStateWithLifecycle(Dispatchers.Main.immediate)
+    val uiState by pkgVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val toastEvent by pkgVm.toastEvent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val activeOperation by opsVm.activeOperation.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val operationEvent by opsVm.latestEvent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
 
     val pullLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
