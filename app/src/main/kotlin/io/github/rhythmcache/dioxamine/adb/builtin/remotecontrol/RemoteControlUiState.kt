@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 
 @Immutable
 data class RemoteControlUiState(
+    val isConnected: Boolean = false,
     val isTvDetected: Boolean = false,
     val isDetecting: Boolean = true,
     val manualOverride: Boolean? = null,

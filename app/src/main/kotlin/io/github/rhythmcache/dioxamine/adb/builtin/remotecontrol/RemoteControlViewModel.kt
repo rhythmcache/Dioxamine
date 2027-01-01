@@ -32,7 +32,10 @@ class RemoteControlViewModel(
     private var detectJob: Job? = null
 
     private val _uiState = MutableStateFlow(
-        RemoteControlUiState(isDetecting = initialClient != null)
+        RemoteControlUiState(
+            isConnected = initialClient != null,
+            isDetecting = initialClient != null,
+        )
     )
     val uiState: StateFlow<RemoteControlUiState> = _uiState.asStateFlow()
 
@@ -51,9 +54,10 @@ class RemoteControlViewModel(
         detectJob?.cancel()
         detectJob = null
         if (client != null) {
+            _uiState.update { it.copy(isConnected = true) }
             detectDeviceType(client)
         } else {
-            _uiState.update { it.copy(isDetecting = false) }
+            _uiState.update { it.copy(isConnected = false, isDetecting = false) }
         }
     }
 

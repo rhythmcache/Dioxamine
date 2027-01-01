@@ -143,11 +143,15 @@ internal fun RemoteControlContent(
                                 )
                             }
                             Text(
-                                text = if (state.isDetecting) stringResource(R.string.remote_detecting_device)
-                                else if (state.effectiveIsTv) {
-                                    stringResource(if (state.isTvDetected) R.string.remote_mode_tv_detected else R.string.remote_mode_tv)
-                                } else {
-                                    stringResource(if (!state.isTvDetected) R.string.remote_mode_standard_detected else R.string.remote_mode_standard)
+                                text = when {
+                                    !state.isConnected -> stringResource(R.string.adb_misc_not_connected)
+                                    state.isDetecting -> stringResource(R.string.remote_detecting_device)
+                                    state.effectiveIsTv -> stringResource(
+                                        if (state.isTvDetected) R.string.remote_mode_tv_detected else R.string.remote_mode_tv
+                                    )
+                                    else -> stringResource(
+                                        if (!state.isTvDetected) R.string.remote_mode_standard_detected else R.string.remote_mode_standard
+                                    )
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (state.effectiveIsTv) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
