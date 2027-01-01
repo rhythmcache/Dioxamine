@@ -57,15 +57,9 @@ class ScreencapViewModel(
 
     fun updateClient(client: AdbClient?) {
         if (activeClient === client) return
+        cancelCapture()
         activeClient = client
-        _uiState.update { it.copy(isConnected = client != null) }
-
-        if (client == null) {
-            cancelCapture()
-            _uiState.update { it.copy(isCapturing = false) }
-        } else if (_uiState.value.imageBitmap == null && !_uiState.value.isCapturing) {
-            captureScreenshot()
-        }
+        _uiState.update { it.copy(isConnected = client != null, isCapturing = false) }
     }
 
     fun captureScreenshot() {
