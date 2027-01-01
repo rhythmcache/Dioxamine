@@ -17,6 +17,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
@@ -63,7 +65,17 @@ private fun RebootRoute(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val rebootVm: RebootViewModel = viewModel()
+    val rebootVm: RebootViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return RebootViewModel(
+                    initialClient = client,
+                    initialSupportsShellV2 = supportsShellV2,
+                ) as T
+            }
+        }
+    )
     val state by rebootVm.uiState.collectAsState()
 
     LaunchedEffect(client, supportsShellV2) {

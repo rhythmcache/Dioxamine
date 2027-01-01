@@ -21,7 +21,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-class RebootViewModel : ViewModel() {
+class RebootViewModel(
+    initialClient: AdbClient? = null,
+    initialSupportsShellV2: Boolean = true,
+) : ViewModel() {
 
     private data class RebootOptionSpec(
         val ui: RebootOptionUi,
@@ -76,12 +79,12 @@ class RebootViewModel : ViewModel() {
         ),
     )
 
-    private var activeClient: AdbClient? = null
-    private var supportsShellV2: Boolean = true
+    private var activeClient: AdbClient? = initialClient
+    private var supportsShellV2: Boolean = initialSupportsShellV2
 
     private val _uiState = MutableStateFlow(
         RebootUiState(
-            isConnected = false,
+            isConnected = initialClient != null,
             options = optionSpecs.map { it.ui },
         )
     )
