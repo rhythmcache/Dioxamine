@@ -18,9 +18,26 @@ import androidx.compose.ui.unit.dp
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.fastboot.FastbootClient
 
+enum class FastbootRebootOptionId {
+    SYSTEM,
+    BOOTLOADER,
+    RECOVERY,
+    FASTBOOT,
+    CONTINUE,
+    SHUTDOWN,
+}
+
+enum class FastbootLockOptionId {
+    UNLOCK,
+    LOCK,
+    UNLOCK_CRITICAL,
+    LOCK_CRITICAL,
+    GET_UNLOCK_ABILITY,
+}
+
 @Immutable
 data class FastbootRebootOptionUi(
-    val id: String,
+    val id: FastbootRebootOptionId,
     val icon: ImageVector,
     @StringRes val titleRes: Int,
     @StringRes val descriptionRes: Int,
@@ -28,7 +45,7 @@ data class FastbootRebootOptionUi(
 
 @Immutable
 data class FastbootLockOptionUi(
-    val id: String,
+    val id: FastbootLockOptionId,
     val icon: ImageVector,
     @StringRes val titleRes: Int,
     val description: String,
@@ -64,37 +81,37 @@ data class FastbootLockActions(
 
 private val rebootOptionItems = listOf(
     FastbootRebootOptionUi(
-        id = "system",
+        id = FastbootRebootOptionId.SYSTEM,
         icon = Icons.Filled.RestartAlt,
         titleRes = R.string.fastboot_reboot_system_title,
         descriptionRes = R.string.fastboot_reboot_system_desc,
     ),
     FastbootRebootOptionUi(
-        id = "bootloader",
+        id = FastbootRebootOptionId.BOOTLOADER,
         icon = Icons.Filled.SettingsApplications,
         titleRes = R.string.fastboot_reboot_bootloader_title,
         descriptionRes = R.string.fastboot_reboot_bootloader_desc,
     ),
     FastbootRebootOptionUi(
-        id = "recovery",
+        id = FastbootRebootOptionId.RECOVERY,
         icon = Icons.Filled.Build,
         titleRes = R.string.fastboot_reboot_recovery_title,
         descriptionRes = R.string.fastboot_reboot_recovery_desc,
     ),
     FastbootRebootOptionUi(
-        id = "fastboot",
+        id = FastbootRebootOptionId.FASTBOOT,
         icon = Icons.Filled.Bolt,
         titleRes = R.string.fastboot_reboot_fastboot_title,
         descriptionRes = R.string.fastboot_reboot_fastboot_desc,
     ),
     FastbootRebootOptionUi(
-        id = "continue",
+        id = FastbootRebootOptionId.CONTINUE,
         icon = Icons.Filled.PlayArrow,
         titleRes = R.string.fastboot_continue_boot_title,
         descriptionRes = R.string.fastboot_continue_boot_desc,
     ),
     FastbootRebootOptionUi(
-        id = "shutdown",
+        id = FastbootRebootOptionId.SHUTDOWN,
         icon = Icons.Filled.PowerSettingsNew,
         titleRes = R.string.fastboot_shutdown_title,
         descriptionRes = R.string.fastboot_shutdown_desc,
@@ -102,11 +119,11 @@ private val rebootOptionItems = listOf(
 )
 
 private val lockOptionItems = listOf(
-    FastbootLockOptionUi("unlock", Icons.Filled.LockOpen, R.string.fastboot_unlock_bootloader_title, "flashing unlock"),
-    FastbootLockOptionUi("lock", Icons.Filled.Lock, R.string.fastboot_lock_bootloader_title, "flashing lock"),
-    FastbootLockOptionUi("unlock_critical", Icons.Filled.LockOpen, R.string.fastboot_unlock_critical_title, "flashing unlock_critical"),
-    FastbootLockOptionUi("lock_critical", Icons.Filled.Lock, R.string.fastboot_lock_critical_title, "flashing lock_critical"),
-    FastbootLockOptionUi("get_unlock_ability", Icons.AutoMirrored.Filled.HelpOutline, R.string.fastboot_check_unlock_title, "flashing get_unlock_ability"),
+    FastbootLockOptionUi(FastbootLockOptionId.UNLOCK, Icons.Filled.LockOpen, R.string.fastboot_unlock_bootloader_title, "flashing unlock"),
+    FastbootLockOptionUi(FastbootLockOptionId.LOCK, Icons.Filled.Lock, R.string.fastboot_lock_bootloader_title, "flashing lock"),
+    FastbootLockOptionUi(FastbootLockOptionId.UNLOCK_CRITICAL, Icons.Filled.LockOpen, R.string.fastboot_unlock_critical_title, "flashing unlock_critical"),
+    FastbootLockOptionUi(FastbootLockOptionId.LOCK_CRITICAL, Icons.Filled.Lock, R.string.fastboot_lock_critical_title, "flashing lock_critical"),
+    FastbootLockOptionUi(FastbootLockOptionId.GET_UNLOCK_ABILITY, Icons.AutoMirrored.Filled.HelpOutline, R.string.fastboot_check_unlock_title, "flashing get_unlock_ability"),
 )
 
 @Composable
@@ -122,12 +139,12 @@ fun RebootScreen(vm: FastbootViewModel, onBack: () -> Unit) {
             onDismissStatus = vm::clearOperationStatus,
             onSelectOption = { option ->
                 when (option.id) {
-                    "system" -> vm.reboot(FastbootClient.RebootTarget.SYSTEM)
-                    "bootloader" -> vm.reboot(FastbootClient.RebootTarget.BOOTLOADER)
-                    "recovery" -> vm.reboot(FastbootClient.RebootTarget.RECOVERY)
-                    "fastboot" -> vm.reboot(FastbootClient.RebootTarget.FASTBOOT)
-                    "continue" -> vm.continueBoot()
-                    "shutdown" -> vm.shutdown()
+                    FastbootRebootOptionId.SYSTEM -> vm.reboot(FastbootClient.RebootTarget.SYSTEM)
+                    FastbootRebootOptionId.BOOTLOADER -> vm.reboot(FastbootClient.RebootTarget.BOOTLOADER)
+                    FastbootRebootOptionId.RECOVERY -> vm.reboot(FastbootClient.RebootTarget.RECOVERY)
+                    FastbootRebootOptionId.FASTBOOT -> vm.reboot(FastbootClient.RebootTarget.FASTBOOT)
+                    FastbootRebootOptionId.CONTINUE -> vm.continueBoot()
+                    FastbootRebootOptionId.SHUTDOWN -> vm.shutdown()
                 }
             },
         )
@@ -177,11 +194,11 @@ fun LockStateScreen(vm: FastbootViewModel, onBack: () -> Unit) {
             onDismissStatus = vm::clearOperationStatus,
             onSelectOption = { option ->
                 when (option.id) {
-                    "unlock" -> vm.setLockMode(FastbootClient.LockMode.UNLOCK)
-                    "lock" -> vm.setLockMode(FastbootClient.LockMode.LOCK)
-                    "unlock_critical" -> vm.setLockMode(FastbootClient.LockMode.UNLOCK_CRITICAL)
-                    "lock_critical" -> vm.setLockMode(FastbootClient.LockMode.LOCK_CRITICAL)
-                    "get_unlock_ability" -> vm.getUnlockAbility()
+                    FastbootLockOptionId.UNLOCK -> vm.setLockMode(FastbootClient.LockMode.UNLOCK)
+                    FastbootLockOptionId.LOCK -> vm.setLockMode(FastbootClient.LockMode.LOCK)
+                    FastbootLockOptionId.UNLOCK_CRITICAL -> vm.setLockMode(FastbootClient.LockMode.UNLOCK_CRITICAL)
+                    FastbootLockOptionId.LOCK_CRITICAL -> vm.setLockMode(FastbootClient.LockMode.LOCK_CRITICAL)
+                    FastbootLockOptionId.GET_UNLOCK_ABILITY -> vm.getUnlockAbility()
                 }
             },
         )
