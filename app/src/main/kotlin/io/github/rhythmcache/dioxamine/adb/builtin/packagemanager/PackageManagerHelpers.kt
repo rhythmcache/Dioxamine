@@ -3,6 +3,7 @@ package io.github.rhythmcache.dioxamine.adb.builtin.packagemanager
 import android.content.Context
 import android.net.Uri
 import io.github.rhythmcache.adb.AdbClient
+import io.github.rhythmcache.adb.AdbStream
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import io.github.rhythmcache.dioxamine.core.Constants
 import io.github.rhythmcache.dioxamine.core.FileUtils
@@ -10,20 +11,35 @@ import io.github.rhythmcache.dioxamine.core.LONG_SHELL_TIMEOUT_MS
 import io.github.rhythmcache.dioxamine.core.executeShell
 import io.github.rhythmcache.dioxamine.core.shellQuote
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
+
+internal interface PackageAgentStream : Closeable {
+    suspend fun read(buffer: ByteArray): Int
+    suspend fun recv(): ByteArray?
+}
+
+private class AdbPackageAgentStream(private val delegate: AdbStream) : PackageAgentStream {
+    override suspend fun read(buffer: ByteArray): Int = delegate.read(buffer)
+    override suspend fun recv(): ByteArray? = delegate.recv()
+    override fun close() = delegate.close()
+}
 
 internal object PackageManagerHelpers {
     suspend fun pullPackage(
@@ -269,51 +285,78 @@ internal object PackageManagerHelpers {
         client: AdbClient,
         onItem: suspend (AppPackageItem) -> Unit
     ) {
+        streamPackages(
+            openStream = { service -> AdbPackageAgentStream(client.open(service)) },
+            pushAgentJar = { remotePath ->
+                context.assets.open("diox-agent.jar").use { input ->
+                    client.sync.push(input, remotePath)
+                }
+            },
+            onItem = onItem
+        )
+    }
+
+    internal suspend fun streamPackages(
+        openStream: suspend (String) -> PackageAgentStream,
+        pushAgentJar: suspend (String) -> Unit,
+        onItem: suspend (AppPackageItem) -> Unit
+    ) {
         try {
-            val killStream = client.open("shell:pkill -f DioxAgent || killall DioxAgent || pkill -f PkgDump")
-            val killHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-                runCatching { killStream.close() }
-            }
-            try {
-                val buf = ByteArray(256)
-                while (currentCoroutineContext().isActive && killStream.read(buf) > 0) { /* drain */ }
-            } finally {
-                killHandle?.dispose()
-                runCatching { killStream.close() }
+            val killStream = openStream("shell:pkill -f DioxAgent || killall DioxAgent || pkill -f PkgDump")
+            coroutineScope {
+                val closer = launch(Dispatchers.IO) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        runCatching { killStream.close() }
+                    }
+                }
+                try {
+                    val buf = ByteArray(256)
+                    while (currentCoroutineContext().isActive && killStream.read(buf) > 0) { /* drain */ }
+                } finally {
+                    closer.cancel()
+                    runCatching { killStream.close() }
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
         }
 
-        context.assets.open("diox-agent.jar").use { input ->
-            client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/diox-agent.jar")
-        }
+        pushAgentJar("${Constants.DEVICE_TMP_DIR}/diox-agent.jar")
 
         val cmd = "CLASSPATH=${Constants.DEVICE_TMP_DIR}/diox-agent.jar app_process / DioxAgent --icons"
-        val stream = client.open("exec:$cmd")
-        val streamHandle = currentCoroutineContext()[Job]?.invokeOnCompletion {
-            runCatching { stream.close() }
-        }
-        try {
-            val stdoutStream = RawStdoutStream(stream)
-
-            if (!stdoutStream.findMagic()) {
-                throw Exception("Could not locate PKGD magic header in stream")
+        val stream = openStream("exec:$cmd")
+        coroutineScope {
+            val closer = launch(Dispatchers.IO) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    runCatching { stream.close() }
+                }
             }
+            try {
+                val stdoutStream = RawStdoutStream { stream.recv() }
 
-            val version = stdoutStream.readByte().toInt()
+                if (!stdoutStream.findMagic()) {
+                    throw Exception("Could not locate PKGD magic header in stream")
+                }
 
-            var recordCount = 0
-            while (currentCoroutineContext().isActive) {
-                val item = stdoutStream.readNextAppPackageItem() ?: break
-                recordCount++
-                onItem(item)
+                val version = stdoutStream.readByte().toInt()
+
+                var recordCount = 0
+                while (currentCoroutineContext().isActive) {
+                    val item = stdoutStream.readNextAppPackageItem() ?: break
+                    recordCount++
+                    onItem(item)
+                }
+                AppLogger.i("PKGDUMP_DIAGNOSTIC", ">>> [PKGDUMP_DIAGNOSTIC] STREAM_FINISHED total_records=$recordCount")
+            } finally {
+                closer.cancel()
+                runCatching { stream.close() }
             }
-            AppLogger.i("PKGDUMP_DIAGNOSTIC", ">>> [PKGDUMP_DIAGNOSTIC] STREAM_FINISHED total_records=$recordCount")
-        } finally {
-            streamHandle?.dispose()
-            runCatching { stream.close() }
         }
     }
 }
