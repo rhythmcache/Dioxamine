@@ -476,6 +476,7 @@
     <string name="pkg_manager_pulling">در حال استخراج بسته…</string>
     <string name="pkg_manager_pull_success">%1$s با موفقیت استخراج شد</string>
     <string name="pkg_manager_pull_failed">استخراج ناموفق بود: %1$s</string>
+    <string name="pkg_manager_pull_device_changed">استخراج لغو شد: دستگاه فعال از %1$s تغییر کرد</string>
     <string name="pkg_manager_uninstall_confirm_title">حذف نصب برنامه؟</string>
     <string name="pkg_manager_uninstall_confirm_msg">آیا از حذف نصب %1$s (%2$s) از دستگاه مقصد اطمینان دارید؟</string>
     <string name="pkg_manager_uninstall_success">%1$s با موفقیت حذف نصب شد</string>

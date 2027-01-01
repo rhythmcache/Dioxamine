@@ -11,6 +11,7 @@ import io.github.rhythmcache.dioxamine.core.executeShell
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 
 internal interface PackageManagerClientBridge {
@@ -62,10 +64,15 @@ private data class PendingPullTarget(
 
 class PackageManagerViewModel internal constructor(
     private val scopeOverride: CoroutineScope? = null,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate
 ) : ViewModel() {
 
-    constructor() : this(scopeOverride = null, ioDispatcher = Dispatchers.IO)
+    constructor() : this(
+        scopeOverride = null,
+        ioDispatcher = Dispatchers.IO,
+        mainDispatcher = Dispatchers.Main.immediate
+    )
 
     private val vmScope: CoroutineScope
         get() = scopeOverride ?: viewModelScope
@@ -118,32 +125,38 @@ class PackageManagerViewModel internal constructor(
         loadJob?.cancel()
         _uiState.update { it.copy(isLoading = true, appList = emptyList()) }
 
-        var jobRef: Job? = null
-        val launched = vmScope.launch(ioDispatcher) {
+        val launched = vmScope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
+            val currentJob = coroutineContext[Job]
             try {
                 bridge.streamPackages(applicationContext) { item ->
                     currentCoroutineContext().ensureActive()
-                    if (currentBridge?.deviceId == targetDeviceId && loadJob === jobRef) {
-                        _uiState.update { state -> state.copy(appList = state.appList + item) }
+                    withContext(mainDispatcher) {
+                        if (currentBridge?.deviceId == targetDeviceId && loadJob === currentJob) {
+                            _uiState.update { state -> state.copy(appList = state.appList + item) }
+                        }
                     }
                 }
                 currentCoroutineContext().ensureActive()
-                if (currentBridge?.deviceId == targetDeviceId && loadJob === jobRef) {
-                    _uiState.update { it.copy(isLoading = false) }
+                withContext(mainDispatcher) {
+                    if (currentBridge?.deviceId == targetDeviceId && loadJob === currentJob) {
+                        _uiState.update { it.copy(isLoading = false) }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Exception) {
                 currentCoroutineContext().ensureActive()
                 AppLogger.e("PKGDUMP_DIAGNOSTIC", ">>> [PKGDUMP_DIAGNOSTIC] STREAM_FAILED: ${err.message}", err)
-                if (currentBridge?.deviceId == targetDeviceId && loadJob === jobRef) {
-                    _uiState.update { it.copy(isLoading = false) }
-                    emitResourceToast(R.string.pkg_manager_dump_failed, listOf(err.message ?: ""), isLong = true)
+                withContext(mainDispatcher) {
+                    if (currentBridge?.deviceId == targetDeviceId && loadJob === currentJob) {
+                        _uiState.update { it.copy(isLoading = false) }
+                        emitResourceToast(R.string.pkg_manager_dump_failed, listOf(err.message ?: ""), isLong = true)
+                    }
                 }
             }
         }
-        jobRef = launched
         loadJob = launched
+        launched.start()
     }
 
     fun onSearchQueryChange(query: String) {
@@ -179,6 +192,7 @@ class PackageManagerViewModel internal constructor(
     }
 
     fun requestPull(app: AppPackageItem): Boolean {
+        if (pullJob?.isActive == true) return false
         val bridge = currentBridge ?: return false
         pendingPullTarget = PendingPullTarget(
             app = app,
@@ -199,7 +213,7 @@ class PackageManagerViewModel internal constructor(
         pendingPullTarget = null
         _uiState.update { it.copy(hasPendingPull = false) }
 
-        if (uri == null || pending == null) return
+        if (uri == null || pending == null || pullJob?.isActive == true) return
 
         val bridge = currentBridge
         if (bridge == null || bridge.deviceId != pending.deviceId) {
@@ -213,28 +227,29 @@ class PackageManagerViewModel internal constructor(
 
         val applicationContext = appContext?.applicationContext
         val targetDeviceId = bridge.deviceId
-        pullJob?.cancel()
         _uiState.update { it.copy(isPulling = true) }
 
         pullJob = vmScope.launch(ioDispatcher) {
             try {
                 bridge.pullPackage(applicationContext, pending.app, uri)
                 currentCoroutineContext().ensureActive()
-                if (currentBridge?.deviceId == targetDeviceId) {
-                    emitResourceToast(R.string.pkg_manager_pull_success, listOf(pending.app.label), isLong = false)
+                withContext(mainDispatcher) {
+                    if (currentBridge?.deviceId == targetDeviceId) {
+                        emitResourceToast(R.string.pkg_manager_pull_success, listOf(pending.app.label), isLong = false)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 currentCoroutineContext().ensureActive()
                 AppLogger.e("PkgManager", "Pull failed for ${pending.app.packageName}", e)
-                if (currentBridge?.deviceId == targetDeviceId) {
-                    emitResourceToast(R.string.pkg_manager_pull_failed, listOf(e.message ?: ""), isLong = true)
+                withContext(mainDispatcher) {
+                    if (currentBridge?.deviceId == targetDeviceId) {
+                        emitResourceToast(R.string.pkg_manager_pull_failed, listOf(e.message ?: ""), isLong = true)
+                    }
                 }
             } finally {
-                if (currentBridge?.deviceId == targetDeviceId) {
-                    _uiState.update { it.copy(isPulling = false) }
-                } else {
+                withContext(mainDispatcher) {
                     _uiState.update { it.copy(isPulling = false) }
                 }
             }
@@ -249,23 +264,25 @@ class PackageManagerViewModel internal constructor(
             val cmd = "pm $action ${app.packageName}"
             val out = bridge.executeShell(cmd)
             currentCoroutineContext().ensureActive()
-            if (currentBridge?.deviceId != targetDeviceId) return@launchAction
+            withContext(mainDispatcher) {
+                if (currentBridge?.deviceId != targetDeviceId) return@withContext
 
-            val success = out.contains(app.packageName, ignoreCase = true) ||
-                out.contains("new state", ignoreCase = true) ||
-                out.isBlank()
-            if (success) {
-                _uiState.update { state ->
-                    state.copy(
-                        appList = state.appList.map {
-                            if (it.packageName == app.packageName) it.copy(isEnabled = !app.isEnabled) else it
-                        }
-                    )
+                val success = out.contains(app.packageName, ignoreCase = true) ||
+                    out.contains("new state", ignoreCase = true) ||
+                    out.isBlank()
+                if (success) {
+                    _uiState.update { state ->
+                        state.copy(
+                            appList = state.appList.map {
+                                if (it.packageName == app.packageName) it.copy(isEnabled = !app.isEnabled) else it
+                            }
+                        )
+                    }
+                    val msgRes = if (app.isEnabled) R.string.pkg_manager_disable_success else R.string.pkg_manager_enable_success
+                    emitResourceToast(msgRes, listOf(app.label), isLong = false)
+                } else {
+                    emitTextToast(out.trim(), isLong = true)
                 }
-                val msgRes = if (app.isEnabled) R.string.pkg_manager_disable_success else R.string.pkg_manager_enable_success
-                emitResourceToast(msgRes, listOf(app.label), isLong = false)
-            } else {
-                emitTextToast(out.trim(), isLong = true)
             }
         }
     }
@@ -276,8 +293,10 @@ class PackageManagerViewModel internal constructor(
         launchAction {
             bridge.executeShell("am force-stop ${app.packageName}")
             currentCoroutineContext().ensureActive()
-            if (currentBridge?.deviceId == targetDeviceId) {
-                emitResourceToast(R.string.pkg_manager_force_stop_success, listOf(app.label), isLong = false)
+            withContext(mainDispatcher) {
+                if (currentBridge?.deviceId == targetDeviceId) {
+                    emitResourceToast(R.string.pkg_manager_force_stop_success, listOf(app.label), isLong = false)
+                }
             }
         }
     }
@@ -295,19 +314,21 @@ class PackageManagerViewModel internal constructor(
         launchAction {
             val out = bridge.executeShell(command).trim()
             currentCoroutineContext().ensureActive()
-            if (currentBridge?.deviceId != targetDeviceId) return@launchAction
+            withContext(mainDispatcher) {
+                if (currentBridge?.deviceId != targetDeviceId) return@withContext
 
-            val isError = out.contains("Error", ignoreCase = true) ||
-                out.contains("Exception", ignoreCase = true) ||
-                out.contains("SecurityException", ignoreCase = true) ||
-                out.contains("not requested", ignoreCase = true) ||
-                out.contains("Operation not allowed", ignoreCase = true) ||
-                out.contains("Failure", ignoreCase = true) ||
-                out.contains("unknown", ignoreCase = true)
-            if (isError) {
-                emitResourceToast(R.string.pkg_manager_perm_failed, listOf(out), isLong = true)
-            } else {
-                emitResourceToast(R.string.pkg_manager_perm_granted, listOf(permissionName), isLong = false)
+                val isError = out.contains("Error", ignoreCase = true) ||
+                    out.contains("Exception", ignoreCase = true) ||
+                    out.contains("SecurityException", ignoreCase = true) ||
+                    out.contains("not requested", ignoreCase = true) ||
+                    out.contains("Operation not allowed", ignoreCase = true) ||
+                    out.contains("Failure", ignoreCase = true) ||
+                    out.contains("unknown", ignoreCase = true)
+                if (isError) {
+                    emitResourceToast(R.string.pkg_manager_perm_failed, listOf(out), isLong = true)
+                } else {
+                    emitResourceToast(R.string.pkg_manager_perm_granted, listOf(permissionName), isLong = false)
+                }
             }
         }
     }

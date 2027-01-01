@@ -482,6 +482,7 @@
     <string name="pkg_manager_pulling">正在提取应用…</string>
     <string name="pkg_manager_pull_success">已成功提取 %1$s</string>
     <string name="pkg_manager_pull_failed">提取失败：%1$s</string>
+    <string name="pkg_manager_pull_device_changed">提取已中止：当前设备已从 %1$s 切换</string>
     <string name="pkg_manager_uninstall_confirm_title">卸载应用？</string>
     <string name="pkg_manager_uninstall_confirm_msg">确定要从目标设备卸载 %1$s（%2$s）吗？</string>
     <string name="pkg_manager_uninstall_success">已成功卸载 %1$s</string>

@@ -476,6 +476,7 @@
     <string name="pkg_manager_pulling">पैकेज निकाला जा रहा है…</string>
     <string name="pkg_manager_pull_success">%1$s सफलतापूर्वक निकाला गया</string>
     <string name="pkg_manager_pull_failed">निकालना विफल: %1$s</string>
+    <string name="pkg_manager_pull_device_changed">निकालना रद्द: सक्रिय डिवाइस %1$s से बदल गया</string>
     <string name="pkg_manager_uninstall_confirm_title">ऐप अनइंस्टॉल करें?</string>
     <string name="pkg_manager_uninstall_confirm_msg">क्या आप वाकई लक्षित डिवाइस से %1$s (%2$s) को अनइंस्टॉल करना चाहते हैं?</string>
     <string name="pkg_manager_uninstall_success">%1$s सफलतापूर्वक अनइंस्टॉल हुआ</string>
