@@ -7,63 +7,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.adb.builtin.AdbActionTile
-import io.github.rhythmcache.dioxamine.core.executeShell
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-
-private data class AdbRebootOption(
-    val icon: ImageVector,
-    val titleRes: Int,
-    val descriptionRes: Int,
-    val shellCommand: String,
-)
-
-private val rebootOptions = listOf(
-    AdbRebootOption(
-        icon = Icons.Filled.RestartAlt,
-        titleRes = R.string.adb_reboot_system_title,
-        descriptionRes = R.string.adb_reboot_system_desc,
-        shellCommand = "reboot",
-    ),
-    AdbRebootOption(
-        icon = Icons.Filled.SettingsApplications,
-        titleRes = R.string.adb_reboot_bootloader_title,
-        descriptionRes = R.string.adb_reboot_bootloader_desc,
-        shellCommand = "reboot bootloader",
-    ),
-    AdbRebootOption(
-        icon = Icons.Filled.Build,
-        titleRes = R.string.adb_reboot_recovery_title,
-        descriptionRes = R.string.adb_reboot_recovery_desc,
-        shellCommand = "reboot recovery",
-    ),
-    AdbRebootOption(
-        icon = Icons.Filled.Bolt,
-        titleRes = R.string.adb_reboot_fastboot_title,
-        descriptionRes = R.string.adb_reboot_fastboot_desc,
-        shellCommand = "reboot fastboot",
-    ),
-    AdbRebootOption(
-        icon = Icons.Filled.PowerSettingsNew,
-        titleRes = R.string.adb_reboot_shutdown_title,
-        descriptionRes = R.string.adb_reboot_shutdown_desc,
-        shellCommand = "cmd power shutdown || svc power shutdown || reboot -p || setprop sys.powerctl shutdown",
-    ),
-)
+import io.github.rhythmcache.dioxamine.core.ScreenViewModelScope
 
 @Composable
 fun RebootTile(
@@ -79,22 +38,74 @@ fun RebootTile(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RebootScreen(
     vm: AdbViewModel,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val client = vm.activeClient()
     val activeConn = vm.devices[vm.activeDeviceId]
+    val supportsShellV2 = activeConn?.supportsShellV2 ?: true
 
+    ScreenViewModelScope {
+        RebootRoute(
+            client = client,
+            supportsShellV2 = supportsShellV2,
+            onBack = onBack,
+        )
+    }
+}
+
+@Composable
+private fun RebootRoute(
+    client: AdbClient?,
+    supportsShellV2: Boolean,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val rebootVm: RebootViewModel = viewModel()
+    val state by rebootVm.uiState.collectAsState()
+
+    LaunchedEffect(client, supportsShellV2) {
+        rebootVm.updateConnection(client, supportsShellV2)
+    }
+
+    LaunchedEffect(rebootVm) {
+        rebootVm.events.collect { event ->
+            when (event) {
+                is RebootUiEvent.ShowExecutingToast -> {
+                    val titleText = context.getString(event.titleRes)
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.adb_reboot_executing, titleText),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    val actions = remember(rebootVm, onBack) {
+        RebootActions(
+            onBack = onBack,
+            onRebootClick = rebootVm::executeReboot,
+        )
+    }
+
+    RebootContent(state = state, actions = actions)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RebootContent(
+    state: RebootUiState,
+    actions: RebootActions,
+) {
     Column(modifier = Modifier.fillMaxSize()) {
         TopAppBar(
             title = { Text(stringResource(R.string.adb_reboot_tile_title)) },
             navigationIcon = {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = actions.onBack) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = null
@@ -110,24 +121,16 @@ fun RebootScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(rebootOptions) { option ->
+            items(state.options, key = { it.id }) { option ->
                 val titleText = stringResource(option.titleRes)
-                
-                fun executeReboot() {
-                    val targetClient = client ?: return
-                    val targetConn = activeConn ?: return
-                    Toast.makeText(context, context.getString(R.string.adb_reboot_executing, titleText), Toast.LENGTH_SHORT).show()
-                    coroutineScope.launch(Dispatchers.IO) {
-                        runCatching {
-                            targetClient.executeShell(option.shellCommand, targetConn.supportsShellV2)
-                        }
-                    }
-                }
 
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable(enabled = client != null, onClick = { executeReboot() }),
+                        .clickable(
+                            enabled = state.isConnected,
+                            onClick = { actions.onRebootClick(option) }
+                        ),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.surfaceVariant
                     )
@@ -141,7 +144,7 @@ fun RebootScreen(
                         Icon(
                             imageVector = option.icon,
                             contentDescription = null,
-                            tint = if (client != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                            tint = if (state.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                             modifier = Modifier.size(24.dp)
                         )
 
@@ -152,26 +155,26 @@ fun RebootScreen(
                                 text = titleText,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (client != null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                color = if (state.isConnected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = stringResource(option.descriptionRes),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (client != null) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                color = if (state.isConnected) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
                             )
                         }
 
                         Spacer(modifier = Modifier.width(8.dp))
 
                         IconButton(
-                            enabled = client != null,
-                            onClick = { executeReboot() }
+                            enabled = state.isConnected,
+                            onClick = { actions.onRebootClick(option) }
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.PlayArrow,
                                 contentDescription = titleText,
-                                tint = if (client != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                tint = if (state.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                                 modifier = Modifier.size(28.dp)
                             )
                         }
