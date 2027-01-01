@@ -41,9 +41,20 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@Immutable
+data class ScrcpyTouchpadActions(
+    val onEnsureUhidDevices: () -> Unit,
+    val onSetMouseButtonState: (Int) -> Unit,
+    val onMouseMove: (Int, Int) -> Unit,
+    val onMouseClick: (Int) -> Unit,
+    val onMouseScroll: (Int, Int) -> Unit,
+    val onSendKeyStroke: (Int) -> Unit
+)
+
 @Composable
 fun ScrcpyTouchpadOverlay(
-    session: ScrcpySession?,
+    resetKey: Any?,
+    actions: ScrcpyTouchpadActions,
     onClose: () -> Unit,
     isFullScreen: Boolean = false,
     modifier: Modifier = Modifier,
@@ -51,6 +62,7 @@ fun ScrcpyTouchpadOverlay(
 ) {
     val haptics = LocalHapticFeedback.current
     val currentOnDrag by rememberUpdatedState(onDrag)
+    val currentActions by rememberUpdatedState(actions)
 
     var sensitivity by remember { mutableFloatStateOf(1.2f) }
     var showSensitivitySlider by remember { mutableStateOf(false) }
@@ -60,17 +72,17 @@ fun ScrcpyTouchpadOverlay(
     var isRightButtonHeld by remember { mutableStateOf(false) }
 
     // Ensure UHID devices are registered and reset held flags when session changes/reconnects
-    LaunchedEffect(session) {
+    LaunchedEffect(resetKey) {
         isLeftButtonHeld = false
         isRightButtonHeld = false
-        session?.ensureUhidDevices()
+        currentActions.onEnsureUhidDevices()
     }
 
     fun updateButtonMask(left: Boolean, right: Boolean) {
         var mask = HidKeyCodes.MOUSE_BTN_NONE
         if (left) mask = mask or HidKeyCodes.MOUSE_BTN_LEFT
         if (right) mask = mask or HidKeyCodes.MOUSE_BTN_RIGHT
-        session?.setMouseButtonState(mask)
+        currentActions.onSetMouseButtonState(mask)
     }
 
     BoxWithConstraints(modifier = modifier) {
@@ -238,18 +250,18 @@ fun ScrcpyTouchpadOverlay(
                             .touchpadGestures(
                                 sensitivity = sensitivity,
                                 onMove = { dx, dy ->
-                                    session?.sendMouseMove(dx, dy)
+                                    currentActions.onMouseMove(dx, dy)
                                 },
                                 onTap = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    session?.clickMouseButton(HidKeyCodes.MOUSE_BTN_LEFT)
+                                    currentActions.onMouseClick(HidKeyCodes.MOUSE_BTN_LEFT)
                                 },
                                 onLongPress = {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    session?.clickMouseButton(HidKeyCodes.MOUSE_BTN_RIGHT)
+                                    currentActions.onMouseClick(HidKeyCodes.MOUSE_BTN_RIGHT)
                                 },
                                 onScroll = { wheelDelta, panDelta ->
-                                    session?.sendMouseScroll(wheelDelta, panDelta)
+                                    currentActions.onMouseScroll(wheelDelta, panDelta)
                                 }
                             ),
                         contentAlignment = Alignment.Center
@@ -310,7 +322,7 @@ fun ScrcpyTouchpadOverlay(
                             Surface(
                                 onClick = {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    session?.clickMouseButton(HidKeyCodes.MOUSE_BTN_MIDDLE)
+                                    currentActions.onMouseClick(HidKeyCodes.MOUSE_BTN_MIDDLE)
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 color = Color.White.copy(alpha = 0.12f),
@@ -350,10 +362,10 @@ fun ScrcpyTouchpadOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                KeyButton("Esc", Modifier.weight(1f)) { session?.sendKeyStroke(HidKeyCodes.KEY_ESC) }
-                                KeyButton("Tab", Modifier.weight(1f)) { session?.sendKeyStroke(HidKeyCodes.KEY_TAB) }
-                                KeyButton("Enter", Modifier.weight(1.1f)) { session?.sendKeyStroke(HidKeyCodes.KEY_ENTER) }
-                                KeyButton("⌫ Del", Modifier.weight(1.1f)) { session?.sendKeyStroke(HidKeyCodes.KEY_BACKSPACE) }
+                                KeyButton("Esc", Modifier.weight(1f)) { currentActions.onSendKeyStroke(HidKeyCodes.KEY_ESC) }
+                                KeyButton("Tab", Modifier.weight(1f)) { currentActions.onSendKeyStroke(HidKeyCodes.KEY_TAB) }
+                                KeyButton("Enter", Modifier.weight(1.1f)) { currentActions.onSendKeyStroke(HidKeyCodes.KEY_ENTER) }
+                                KeyButton("⌫ Del", Modifier.weight(1.1f)) { currentActions.onSendKeyStroke(HidKeyCodes.KEY_BACKSPACE) }
                             }
                         }
                     }

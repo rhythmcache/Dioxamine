@@ -3313,8 +3313,19 @@ private fun ScrcpyVideoPlayer(
                             .size(with(density) { winW.toDp() }, with(density) { winH.toDp() })
                             .onGloballyPositioned { overlayRectInRoot = it.boundsInRoot() }
                     ) {
+                        val touchpadActions = remember(session) {
+                            ScrcpyTouchpadActions(
+                                onEnsureUhidDevices = { session?.ensureUhidDevices() },
+                                onSetMouseButtonState = { mask -> session?.setMouseButtonState(mask) },
+                                onMouseMove = { dx, dy -> session?.sendMouseMove(dx, dy) },
+                                onMouseClick = { btn -> session?.clickMouseButton(btn) },
+                                onMouseScroll = { wheel, pan -> session?.sendMouseScroll(wheel, pan) },
+                                onSendKeyStroke = { key -> session?.sendKeyStroke(key) }
+                            )
+                        }
                         ScrcpyTouchpadOverlay(
-                            session = session,
+                            resetKey = session,
+                            actions = touchpadActions,
                             onClose = {
                                 if (showTouchpadOverlay) onToggleTouchpadOverlay()
                                 overlayRectInRoot = Rect.Zero
