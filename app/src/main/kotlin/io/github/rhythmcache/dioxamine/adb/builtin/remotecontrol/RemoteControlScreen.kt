@@ -33,11 +33,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
-import io.github.rhythmcache.dioxamine.core.ScreenViewModelScope
 import kotlinx.coroutines.Dispatchers
 
 @Composable
@@ -48,7 +49,8 @@ fun RemoteControlScreen(
 ) {
     val client = vm.activeClient()
 
-    ScreenViewModelScope {
+    val owner = rememberViewModelStoreOwner()
+    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
         RemoteControlRoute(
             client = client,
             onBack = onBack,

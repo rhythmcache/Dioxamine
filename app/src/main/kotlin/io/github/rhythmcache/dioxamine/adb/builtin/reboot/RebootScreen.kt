@@ -19,12 +19,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.adb.builtin.AdbActionTile
-import io.github.rhythmcache.dioxamine.core.ScreenViewModelScope
 
 @Composable
 fun RebootTile(
@@ -49,7 +50,8 @@ fun RebootScreen(
     val activeConn = vm.devices[vm.activeDeviceId]
     val supportsShellV2 = activeConn?.supportsShellV2 ?: true
 
-    ScreenViewModelScope {
+    val owner = rememberViewModelStoreOwner()
+    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
         RebootRoute(
             client = client,
             supportsShellV2 = supportsShellV2,
