@@ -168,7 +168,7 @@ fun FileManagerScreen(
                 )
 
                 withContext(Dispatchers.Main) {
-                    fileList = fileList + pendingItem
+                    fileList = fileList.filterNot { it.path == remoteDest } + pendingItem
                 }
 
                 try {
@@ -179,13 +179,23 @@ fun FileManagerScreen(
                         remotePath = remoteDest,
                         onProgress = { bytesDone ->
                             if (fileSize > 0) {
-                                pendingItem.uploadProgress = (bytesDone.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
+                                val progress = (bytesDone.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
+                                coroutineScope.launch(Dispatchers.Main) {
+                                    fileList = fileList.map {
+                                        if (it.path == remoteDest) it.copy(uploadProgress = progress) else it
+                                    }
+                                }
                             }
                         }
                     )
                     withContext(Dispatchers.Main) {
-                        pendingItem.isUploading = false
-                        pendingItem.isPendingUpload = false
+                        fileList = fileList.map {
+                            if (it.path == remoteDest) {
+                                it.copy(isUploading = false, isPendingUpload = false, uploadProgress = 1f)
+                            } else {
+                                it
+                            }
+                        }
                     }
                 } catch (e: CancellationException) {
                     throw e
@@ -218,7 +228,9 @@ fun FileManagerScreen(
 
         coroutineScope.launch(Dispatchers.IO) {
             withContext(Dispatchers.Main) {
-                item.isDownloading = true
+                fileList = fileList.map {
+                    if (it.path == item.path) it.copy(isDownloading = true, downloadProgress = 0f) else it
+                }
             }
 
             try {
@@ -229,19 +241,28 @@ fun FileManagerScreen(
                     uri = localUri,
                     onProgress = { bytesDone ->
                         if (item.size > 0) {
-                            item.downloadProgress = (bytesDone.toFloat() / item.size.toFloat()).coerceIn(0f, 1f)
+                            val progress = (bytesDone.toFloat() / item.size.toFloat()).coerceIn(0f, 1f)
+                            coroutineScope.launch(Dispatchers.Main) {
+                                fileList = fileList.map {
+                                    if (it.path == item.path) it.copy(downloadProgress = progress) else it
+                                }
+                            }
                         }
                     }
                 )
                 withContext(Dispatchers.Main) {
-                    item.isDownloading = false
+                    fileList = fileList.map {
+                        if (it.path == item.path) it.copy(isDownloading = false, downloadProgress = 1f) else it
+                    }
                     Toast.makeText(context, context.getString(R.string.file_manager_download_success, item.name), Toast.LENGTH_SHORT).show()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Exception) {
                 withContext(Dispatchers.Main) {
-                    item.isDownloading = false
+                    fileList = fileList.map {
+                        if (it.path == item.path) it.copy(isDownloading = false) else it
+                    }
                     Toast.makeText(context, context.getString(R.string.file_manager_download_failed, err.message ?: ""), Toast.LENGTH_LONG).show()
                 }
             }

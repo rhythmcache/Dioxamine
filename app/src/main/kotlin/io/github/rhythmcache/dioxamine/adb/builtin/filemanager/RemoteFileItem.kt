@@ -1,5 +1,8 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.filemanager
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class RemoteFileItem(
     val name: String,
     val path: String,
@@ -12,9 +15,9 @@ data class RemoteFileItem(
     val symlinkTarget: String? = null,
     val hasWarnError: Boolean = false,
     val warnErrorMsg: String? = null,
-    var isPendingUpload: Boolean = false,
-    var isUploading: Boolean = false,
-    var isDownloading: Boolean = false,
-    var uploadProgress: Float = 0f,
-    var downloadProgress: Float = 0f
+    val isPendingUpload: Boolean = false,
+    val isUploading: Boolean = false,
+    val isDownloading: Boolean = false,
+    val uploadProgress: Float = 0f,
+    val downloadProgress: Float = 0f
 )
