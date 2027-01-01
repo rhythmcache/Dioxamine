@@ -79,6 +79,19 @@ class ScrcpyViewModelTest {
     }
 
     @Test
+    fun onStartStopClicked_invalidConfig_doesNotSaveBeforeValidation() {
+        val vm = ScrcpyViewModel { _, _, _, _, _, _, _ -> FakeSessionHandle() }
+        var saved = false
+        val invalidConfig = ScrcpyConfig(videoEnabled = false, audioEnabled = false)
+
+        vm.onStartStopClicked(null, Any(), invalidConfig, apiLevel = 30) { saved = true }
+
+        assertFalse(saved)
+        assertFalse(vm.sessionState.value.isMirroring)
+        assertTrue(vm.sessionState.value.validationErrors.isNotEmpty())
+    }
+
+    @Test
     fun startStopAndRecording_updatesStateAndAwaitsTeardown() = runBlocking {
         val handle = FakeSessionHandle()
         lateinit var triggerRecording: (Boolean) -> Unit

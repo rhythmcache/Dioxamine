@@ -251,8 +251,15 @@ private fun ScrcpyRoute(
                     scrcpyVm.stopMirroring()
                     screenVm.setFullScreen(false)
                 } else {
-                    screenVm.saveConfigIfRemembered(context.applicationContext, currentDeviceKey, cfg)
-                    scrcpyVm.onStartStopClicked(context.applicationContext, currentClient, cfg, currentApiLevel)
+                    scrcpyVm.onStartStopClicked(
+                        appContext = context.applicationContext,
+                        clientToken = currentClient,
+                        config = cfg,
+                        apiLevel = currentApiLevel,
+                        onValidConfig = { validCfg ->
+                            screenVm.saveConfigIfRemembered(context.applicationContext, currentDeviceKey, validCfg)
+                        }
+                    )
                 }
             }
         )

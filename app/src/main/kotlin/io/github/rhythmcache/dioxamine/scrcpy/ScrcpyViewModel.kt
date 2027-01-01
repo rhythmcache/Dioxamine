@@ -133,12 +133,25 @@ class ScrcpyViewModel internal constructor(
         appContext: Context?,
         clientToken: Any?,
         config: ScrcpyConfig,
-        apiLevel: Int
+        apiLevel: Int,
+        onValidConfig: (ScrcpyConfig) -> Unit = {}
     ) {
         dismissError()
         if (_sessionState.value.isMirroring) {
             stopMirroring()
         } else {
+            val validationErrors = config.validate(apiLevel)
+            if (validationErrors.isNotEmpty()) {
+                _sessionState.update {
+                    it.copy(
+                        validationErrors = validationErrors,
+                        errorMessage = null,
+                        isMirroring = false
+                    )
+                }
+                return
+            }
+            onValidConfig(config)
             if (config.videoEnabled) {
                 _sessionState.update { it.copy(isMirroring = true) }
             } else {
