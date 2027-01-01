@@ -26,6 +26,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -34,9 +35,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.FileDescriptor
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 private data class FastbootSession(
     val deviceId: String,
@@ -44,6 +45,10 @@ private data class FastbootSession(
 )
 
 class FastbootViewModel : ViewModel() {
+
+    companion object {
+        private const val HEARTBEAT_TIMEOUT_MS = 10_000L
+    }
 
     var devices = mutableStateMapOf<String, FastbootDevice>()
         private set
@@ -87,21 +92,7 @@ class FastbootViewModel : ViewModel() {
                         continue
                     }
                     try {
-                        val isAlive = withTimeoutOrNull(10_000) {
-                            withContext(Dispatchers.IO) {
-                                try {
-                                    currentSession.client.getVar("version")
-                                    true
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: FastbootException.Io) {
-                                    false
-                                } catch (_: Exception) {
-                                    // Device replied (even with FAIL): socket is alive
-                                    true
-                                }
-                            }
-                        }
+                        val isAlive = probeTcpSessionAlive(currentSession.client, HEARTBEAT_TIMEOUT_MS)
                         if (session === currentSession) {
                             if (isAlive == null) {
                                 log(LogLevel.SYSTEM, "TCP connection lost (timeout): ${currentSession.deviceId}")
@@ -481,5 +472,34 @@ class FastbootViewModel : ViewModel() {
         opLabel = "Running command",
     ) { client, onInfo, _ ->
         client.rawCommand(wireCommand, onInfo = onInfo).response.ifBlank { null }
+    }
+}
+
+internal suspend fun probeTcpSessionAlive(
+    client: FastbootClient,
+    timeoutMs: Long = 10_000L,
+): Boolean? = coroutineScope {
+    val timedOut = AtomicBoolean(false)
+    val watchdog = launch(Dispatchers.IO) {
+        delay(timeoutMs)
+        timedOut.set(true)
+        runCatching { client.close() }
+    }
+    try {
+        withContext(Dispatchers.IO) {
+            try {
+                client.getVar("version")
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FastbootException.Io) {
+                if (timedOut.get()) null else false
+            } catch (_: Exception) {
+                // Device replied (even with FAIL): socket is alive
+                true
+            }
+        }
+    } finally {
+        watchdog.cancel()
     }
 }
