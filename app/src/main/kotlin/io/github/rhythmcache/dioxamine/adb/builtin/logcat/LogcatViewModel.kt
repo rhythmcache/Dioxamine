@@ -34,7 +34,10 @@ class LogcatViewModel(
 
     private var activeClient: AdbClient? = initialClient
     private var streamJob: Job? = null
+    @Volatile
     private var activeStream: Closeable? = null
+    @Volatile
+    private var streamGeneration: Long = 0L
     private var searchDebounceJob: Job? = null
 
     private val entries = ArrayList<LogcatEntry>()
@@ -228,9 +231,14 @@ class LogcatViewModel(
     private fun startStreaming() {
         val client = activeClient ?: return
         stopStreaming()
+        val generation = ++streamGeneration
         streamJob = viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val stream = client.open(Constants.ADB_EXEC_LOGCAT)
+                if (!isActive || streamGeneration != generation) {
+                    runCatching { stream.close() }
+                    return@runCatching
+                }
                 activeStream = stream
                 val buffer = StringBuilder()
                 val byteBuf = ByteArray(16384)
@@ -293,6 +301,7 @@ class LogcatViewModel(
     }
 
     private fun stopStreaming() {
+        ++streamGeneration
         streamJob?.cancel()
         streamJob = null
         val stream = activeStream

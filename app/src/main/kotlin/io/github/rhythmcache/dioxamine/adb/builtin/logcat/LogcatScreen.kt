@@ -36,6 +36,7 @@ import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.core.ScreenViewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 @Composable
@@ -68,7 +69,7 @@ private fun LogcatRoute(
             }
         }
     )
-    val state by logcatVm.uiState.collectAsState()
+    val state by logcatVm.uiState.collectAsState(context = Dispatchers.Main.immediate)
 
     LaunchedEffect(client) {
         logcatVm.updateClient(client)
