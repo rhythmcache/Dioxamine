@@ -33,4 +33,7 @@ object Constants {
     const val CMD_REBOOT_FASTBOOT = "reboot fastboot"
     const val CMD_SHUTDOWN =
         "cmd power shutdown || svc power shutdown || reboot -p || setprop sys.powerctl shutdown"
+
+    const val ADB_EXEC_LOGCAT = "exec:logcat -v threadtime"
+    const val ADB_EXEC_LOGCAT_CLEAR = "exec:logcat -c"
 }

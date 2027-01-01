@@ -1,5 +1,7 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.logcat
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -20,8 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import android.content.ClipData
-import android.content.ClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -29,164 +29,116 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
+import io.github.rhythmcache.dioxamine.core.ScreenViewModelScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogcatScreen(
     vm: AdbViewModel,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
-    val clipboardManager = remember(context) { context.getSystemService(ClipboardManager::class.java) }
-    val coroutineScope = rememberCoroutineScope()
     val client = vm.activeClient()
 
-    val entries = remember { mutableStateListOf<LogcatEntry>() }
-    var isStreaming by remember { mutableStateOf(true) }
-    var isAutoScroll by remember { mutableStateOf(true) }
+    ScreenViewModelScope {
+        LogcatRoute(
+            client = client,
+            onBack = onBack,
+        )
+    }
+}
 
-    var searchQuery by remember { mutableStateOf("") }
-    var debouncedSearchQuery by remember { mutableStateOf("") }
-    var isRegex by remember { mutableStateOf(false) }
-    var isCaseSensitive by remember { mutableStateOf(false) }
-    var selectedLevels by remember { mutableStateOf(emptySet<LogLevel>()) }
-    var tagFilter by remember { mutableStateOf("") }
-    var pidFilter by remember { mutableStateOf("") }
-    var showAdvancedFilters by remember { mutableStateOf(false) }
-    var isSearchFilterVisible by remember { mutableStateOf(true) }
+@Composable
+private fun LogcatRoute(
+    client: AdbClient?,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val clipboardManager = remember(context) { context.getSystemService(ClipboardManager::class.java) }
+    val logcatVm: LogcatViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return LogcatViewModel(initialClient = client) as T
+            }
+        }
+    )
+    val state by logcatVm.uiState.collectAsState()
 
-    var selectedEntry by remember { mutableStateOf<LogcatEntry?>(null) }
-    var showClearDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(client) {
+        logcatVm.updateClient(client)
+    }
 
+    LaunchedEffect(logcatVm) {
+        logcatVm.events.collect { event ->
+            when (event) {
+                is LogcatUiEvent.CopyToClipboard -> {
+                    val clip = ClipData.newPlainText(event.label, event.text)
+                    clipboardManager?.setPrimaryClip(clip)
+                    Toast.makeText(
+                        context,
+                        context.getString(R.string.logcat_logs_copied, event.copiedCount),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+                is LogcatUiEvent.ShowToast -> {
+                    val message = if (event.arg != null) {
+                        context.getString(event.messageRes, event.arg)
+                    } else {
+                        context.getString(event.messageRes)
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val actions = remember(logcatVm, onBack) {
+        LogcatActions(
+            onBack = onBack,
+            onToggleStreaming = logcatVm::toggleStreaming,
+            onCopyFilteredLogs = logcatVm::copyFilteredLogs,
+            onOpenClearDialog = logcatVm::openClearDialog,
+            onDismissClearDialog = logcatVm::dismissClearDialog,
+            onClearScreen = logcatVm::clearScreen,
+            onClearDeviceBuffer = logcatVm::clearDeviceBuffer,
+            onToggleSearchFilterVisibility = logcatVm::toggleSearchFilterVisibility,
+            onSearchQueryChange = logcatVm::onSearchQueryChange,
+            onClearSearchQuery = logcatVm::clearSearchQuery,
+            onToggleAdvancedFilters = logcatVm::toggleAdvancedFilters,
+            onTagFilterChange = logcatVm::onTagFilterChange,
+            onPidFilterChange = logcatVm::onPidFilterChange,
+            onToggleRegex = logcatVm::toggleRegex,
+            onToggleCaseSensitive = logcatVm::toggleCaseSensitive,
+            onClearLevelFilters = logcatVm::clearLevelFilters,
+            onToggleLevelFilter = logcatVm::toggleLevelFilter,
+            onToggleAutoScroll = logcatVm::toggleAutoScroll,
+            onSelectEntry = logcatVm::selectEntry,
+            onDismissEntryDialog = logcatVm::dismissEntryDialog,
+            onCopySelectedEntry = logcatVm::copySelectedEntry,
+        )
+    }
+
+    LogcatContent(state = state, actions = actions)
+}
+
+@Composable
+internal fun LogcatContent(
+    state: LogcatUiState,
+    actions: LogcatActions,
+) {
+    val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    // Debounce search query to avoid heavy re-filtering and regex compilation on every keystroke
-    LaunchedEffect(searchQuery) {
-        if (searchQuery.isEmpty()) {
-            debouncedSearchQuery = ""
-        } else {
-            delay(150)
-            debouncedSearchQuery = searchQuery
-        }
-    }
-
-    // Streaming Coroutine
-    LaunchedEffect(client, isStreaming) {
-        if (client == null || !isStreaming) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val stream = client.open("exec:logcat -v threadtime")
-                val buffer = StringBuilder()
-                val byteBuf = ByteArray(16384)
-                val batch = ArrayList<LogcatEntry>(64)
-                var lastFlushTime = System.currentTimeMillis()
-                var idCounter = System.currentTimeMillis()
-                var lastLevel = LogLevel.VERBOSE
-                var lastTag = ""
-
-                suspend fun flushBatch() {
-                    if (batch.isNotEmpty()) {
-                        val toAdd = ArrayList(batch)
-                        batch.clear()
-                        withContext(Dispatchers.Main) {
-                            entries.addAll(toAdd)
-                            if (entries.size > 3000) {
-                                val excess = entries.size - 2500
-                                entries.subList(0, excess).clear()
-                            }
-                        }
-                    }
-                    lastFlushTime = System.currentTimeMillis()
-                }
-
-                try {
-                    while (isActive) {
-                        val n = stream.read(byteBuf)
-                        if (n <= 0) break
-                        buffer.append(String(byteBuf, 0, n, Charsets.UTF_8))
-
-                        var lineEnd = buffer.indexOf('\n')
-                        while (lineEnd != -1) {
-                            val line = buffer.substring(0, lineEnd).trimEnd('\r')
-                            buffer.delete(0, lineEnd + 1)
-                            if (line.isNotEmpty()) {
-                                val entry = LogcatParser.parse(line, ++idCounter, lastLevel, lastTag)
-                                lastLevel = entry.level
-                                lastTag = entry.tag
-                                batch.add(entry)
-                            }
-                            lineEnd = buffer.indexOf('\n')
-                        }
-
-                        val now = System.currentTimeMillis()
-                        if (batch.size >= 40 || (now - lastFlushTime >= 80)) {
-                            flushBatch()
-                        }
-                    }
-                } finally {
-                    flushBatch()
-                    runCatching { stream.close() }
-                }
-            }
-        }
-    }
-
-    // Filter computation
-    val filteredEntries by remember(entries, debouncedSearchQuery, isRegex, isCaseSensitive, selectedLevels, tagFilter, pidFilter) {
-        derivedStateOf {
-            val query = debouncedSearchQuery
-            val compiledRegex = if (isRegex && query.isNotBlank()) {
-                val opts = if (isCaseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
-                runCatching { query.toRegex(opts) }.getOrNull()
-            } else null
-
-            entries.filter { entry ->
-                // Level filter: multi-select matching (empty set means ALL)
-                if (selectedLevels.isNotEmpty() && entry.level !in selectedLevels) {
-                    return@filter false
-                }
-
-                // Tag filter
-                if (tagFilter.isNotBlank() && !entry.tag.contains(tagFilter.trim(), ignoreCase = true)) {
-                    return@filter false
-                }
-
-                // PID filter
-                if (pidFilter.isNotBlank() && !entry.pid.contains(pidFilter.trim())) {
-                    return@filter false
-                }
-
-                // Text / Regex Search Query
-                if (query.isNotBlank()) {
-                    if (compiledRegex != null) {
-                        if (!compiledRegex.containsMatchIn(entry.message) &&
-                            !compiledRegex.containsMatchIn(entry.tag) &&
-                            !compiledRegex.containsMatchIn(entry.raw)
-                        ) return@filter false
-                    } else {
-                        val ignoreCase = !isCaseSensitive
-                        if (!entry.message.contains(query, ignoreCase = ignoreCase) &&
-                            !entry.tag.contains(query, ignoreCase = ignoreCase)
-                        ) return@filter false
-                    }
-                }
-
-                true
-            }
-        }
-    }
-
     // Auto-scroll to bottom
-    LaunchedEffect(filteredEntries.size, isAutoScroll) {
-        if (isAutoScroll && filteredEntries.isNotEmpty()) {
-            listState.scrollToItem(filteredEntries.size - 1)
+    LaunchedEffect(state.filteredEntries.size, state.isAutoScroll) {
+        if (state.isAutoScroll && state.filteredEntries.isNotEmpty()) {
+            listState.scrollToItem(state.filteredEntries.size - 1)
         }
     }
 
@@ -202,7 +154,7 @@ fun LogcatScreen(
                 .padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(onClick = actions.onBack) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = stringResource(R.string.btn_back)
@@ -216,36 +168,25 @@ fun LogcatScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = if (isStreaming) stringResource(R.string.logcat_status_streaming)
-                           else stringResource(R.string.logcat_status_paused),
+                    text = if (state.isStreaming) stringResource(R.string.logcat_status_streaming)
+                    else stringResource(R.string.logcat_status_paused),
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isStreaming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    color = if (state.isStreaming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                 )
             }
 
             // Stream / Pause Button
-            IconButton(onClick = { isStreaming = !isStreaming }) {
+            IconButton(onClick = actions.onToggleStreaming) {
                 Icon(
-                    imageVector = if (isStreaming) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = if (isStreaming) stringResource(R.string.logcat_btn_pause)
-                                         else stringResource(R.string.logcat_btn_resume),
-                    tint = if (isStreaming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                    imageVector = if (state.isStreaming) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    contentDescription = if (state.isStreaming) stringResource(R.string.logcat_btn_pause)
+                    else stringResource(R.string.logcat_btn_resume),
+                    tint = if (state.isStreaming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
                 )
             }
 
             // Copy Filtered Logs
-            IconButton(
-                onClick = {
-                    val logsText = filteredEntries.joinToString("\n") { it.raw }
-                    val clip = ClipData.newPlainText("logcat", logsText)
-                    clipboardManager?.setPrimaryClip(clip)
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.logcat_logs_copied, filteredEntries.size),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            ) {
+            IconButton(onClick = actions.onCopyFilteredLogs) {
                 Icon(
                     imageVector = Icons.Filled.ContentCopy,
                     contentDescription = stringResource(R.string.logcat_btn_copy)
@@ -253,7 +194,7 @@ fun LogcatScreen(
             }
 
             // Clear Menu Button
-            IconButton(onClick = { showClearDialog = true }) {
+            IconButton(onClick = actions.onOpenClearDialog) {
                 Icon(
                     imageVector = Icons.Filled.Delete,
                     contentDescription = stringResource(R.string.logcat_btn_clear)
@@ -261,19 +202,18 @@ fun LogcatScreen(
             }
 
             // Toggle Search & Filters Visibility (Drop down arrow)
-            val hasActiveFilters = searchQuery.isNotEmpty() || selectedLevels.isNotEmpty() || tagFilter.isNotEmpty() || pidFilter.isNotEmpty()
-            IconButton(onClick = { isSearchFilterVisible = !isSearchFilterVisible }) {
+            IconButton(onClick = actions.onToggleSearchFilterVisibility) {
                 Icon(
-                    imageVector = if (isSearchFilterVisible) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    imageVector = if (state.isSearchFilterVisible) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.logcat_btn_toggle_filters),
-                    tint = if (hasActiveFilters && !isSearchFilterVisible) MaterialTheme.colorScheme.primary
-                           else MaterialTheme.colorScheme.onSurface
+                    tint = if (state.hasActiveFilters && !state.isSearchFilterVisible) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface
                 )
             }
         }
 
         // --- Search & Filter Bar (Collapsible) ---
-        AnimatedVisibility(visible = isSearchFilterVisible) {
+        AnimatedVisibility(visible = state.isSearchFilterVisible) {
             Column {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -284,8 +224,8 @@ fun LogcatScreen(
                 ) {
                     Column(modifier = Modifier.padding(10.dp)) {
                         OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
+                            value = state.searchQuery,
+                            onValueChange = actions.onSearchQueryChange,
                             modifier = Modifier.fillMaxWidth(),
                             placeholder = {
                                 Text(
@@ -300,18 +240,16 @@ fun LogcatScreen(
                             },
                             trailingIcon = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (searchQuery.isNotEmpty()) {
-                                        IconButton(onClick = { searchQuery = "" }) {
+                                    if (state.searchQuery.isNotEmpty()) {
+                                        IconButton(onClick = actions.onClearSearchQuery) {
                                             Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(18.dp))
                                         }
                                     }
-                                    IconButton(
-                                        onClick = { showAdvancedFilters = !showAdvancedFilters }
-                                    ) {
+                                    IconButton(onClick = actions.onToggleAdvancedFilters) {
                                         Icon(
                                             imageVector = Icons.Filled.Tune,
                                             contentDescription = null,
-                                            tint = if (showAdvancedFilters || tagFilter.isNotEmpty() || pidFilter.isNotEmpty()) {
+                                            tint = if (state.showAdvancedFilters || state.tagFilter.isNotEmpty() || state.pidFilter.isNotEmpty()) {
                                                 MaterialTheme.colorScheme.primary
                                             } else {
                                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -323,7 +261,7 @@ fun LogcatScreen(
                         )
 
                         // Advanced filters (Tag & PID)
-                        AnimatedVisibility(visible = showAdvancedFilters) {
+                        AnimatedVisibility(visible = state.showAdvancedFilters) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -331,16 +269,16 @@ fun LogcatScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedTextField(
-                                    value = tagFilter,
-                                    onValueChange = { tagFilter = it },
+                                    value = state.tagFilter,
+                                    onValueChange = actions.onTagFilterChange,
                                     modifier = Modifier.weight(1f),
                                     label = { Text(stringResource(R.string.logcat_filter_tag_hint)) },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp)
                                 )
                                 OutlinedTextField(
-                                    value = pidFilter,
-                                    onValueChange = { pidFilter = it },
+                                    value = state.pidFilter,
+                                    onValueChange = actions.onPidFilterChange,
                                     modifier = Modifier.weight(0.7f),
                                     label = { Text(stringResource(R.string.logcat_filter_pid_hint)) },
                                     singleLine = true,
@@ -361,16 +299,16 @@ fun LogcatScreen(
                         ) {
                             // Regex Toggle Chip
                             FilterChip(
-                                selected = isRegex,
-                                onClick = { isRegex = !isRegex },
+                                selected = state.isRegex,
+                                onClick = actions.onToggleRegex,
                                 label = { Text(".*", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
                                 shape = RoundedCornerShape(8.dp)
                             )
 
                             // Case-Sensitive Toggle Chip
                             FilterChip(
-                                selected = isCaseSensitive,
-                                onClick = { isCaseSensitive = !isCaseSensitive },
+                                selected = state.isCaseSensitive,
+                                onClick = actions.onToggleCaseSensitive,
                                 label = { Text("Aa", fontWeight = FontWeight.Bold, fontSize = 12.sp) },
                                 shape = RoundedCornerShape(8.dp)
                             )
@@ -384,23 +322,17 @@ fun LogcatScreen(
 
                             // Log Level Chips (Multi-select)
                             FilterChip(
-                                selected = selectedLevels.isEmpty(),
-                                onClick = { selectedLevels = emptySet() },
-                                label = { Text("ALL", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                selected = state.selectedLevels.isEmpty(),
+                                onClick = actions.onClearLevelFilters,
+                                label = { Text(stringResource(R.string.logcat_filter_all), fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                                 shape = RoundedCornerShape(8.dp)
                             )
 
-                            LogLevel.values().forEach { level ->
-                                val isSelected = level in selectedLevels
+                            LogLevel.entries.forEach { level ->
+                                val isSelected = level in state.selectedLevels
                                 FilterChip(
                                     selected = isSelected,
-                                    onClick = {
-                                        selectedLevels = if (isSelected) {
-                                            selectedLevels - level
-                                        } else {
-                                            selectedLevels + level
-                                        }
-                                    },
+                                    onClick = { actions.onToggleLevelFilter(level) },
                                     label = {
                                         Text(
                                             level.label,
@@ -430,14 +362,14 @@ fun LogcatScreen(
                 .clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f))
         ) {
-            if (filteredEntries.isEmpty()) {
+            if (state.filteredEntries.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (entries.isEmpty()) stringResource(R.string.logcat_empty_waiting)
-                               else stringResource(R.string.logcat_empty_filtered),
+                        text = if (!state.hasAnyEntries) stringResource(R.string.logcat_empty_waiting)
+                        else stringResource(R.string.logcat_empty_filtered),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -449,10 +381,10 @@ fun LogcatScreen(
                     contentPadding = PaddingValues(6.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    items(filteredEntries, key = { it.id }) { entry ->
+                    items(state.filteredEntries, key = { it.id }) { entry ->
                         LogcatRow(
                             entry = entry,
-                            onClick = { selectedEntry = entry }
+                            onClick = { actions.onSelectEntry(entry) }
                         )
                     }
                 }
@@ -461,10 +393,11 @@ fun LogcatScreen(
             // Auto-scroll toggle badge
             FloatingActionButton(
                 onClick = {
-                    isAutoScroll = !isAutoScroll
-                    if (isAutoScroll && filteredEntries.isNotEmpty()) {
+                    val willEnable = !state.isAutoScroll
+                    actions.onToggleAutoScroll()
+                    if (willEnable && state.filteredEntries.isNotEmpty()) {
                         coroutineScope.launch {
-                            listState.scrollToItem(filteredEntries.size - 1)
+                            listState.scrollToItem(state.filteredEntries.size - 1)
                         }
                     }
                 },
@@ -473,23 +406,23 @@ fun LogcatScreen(
                     .padding(12.dp)
                     .size(40.dp),
                 shape = RoundedCornerShape(12.dp),
-                containerColor = if (isAutoScroll) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant
+                containerColor = if (state.isAutoScroll) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceVariant
             ) {
                 Icon(
                     imageVector = Icons.Filled.KeyboardArrowDown,
                     contentDescription = stringResource(R.string.logcat_btn_autoscroll),
-                    tint = if (isAutoScroll) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = if (state.isAutoScroll) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
     }
 
     // --- Entry Detail Dialog ---
-    selectedEntry?.let { entry ->
+    state.selectedEntry?.let { entry ->
         AlertDialog(
             shape = RoundedCornerShape(16.dp),
-            onDismissRequest = { selectedEntry = null },
+            onDismissRequest = actions.onDismissEntryDialog,
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
@@ -505,7 +438,7 @@ fun LogcatScreen(
                         )
                     }
                     Text(
-                        text = entry.tag.ifEmpty { "Logcat" },
+                        text = entry.tag.ifEmpty { stringResource(R.string.adb_logcat_tile_title) },
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -520,14 +453,14 @@ fun LogcatScreen(
                 ) {
                     if (entry.timestamp.isNotEmpty()) {
                         Text(
-                            text = "Time: ${entry.timestamp}",
+                            text = stringResource(R.string.logcat_detail_time, entry.timestamp),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     if (entry.pid.isNotEmpty()) {
                         Text(
-                            text = "PID: ${entry.pid}  TID: ${entry.tid}",
+                            text = stringResource(R.string.logcat_detail_pid_tid, entry.pid, entry.tid),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -540,12 +473,7 @@ fun LogcatScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        val clip = ClipData.newPlainText("logcat_entry", entry.raw)
-                        clipboardManager?.setPrimaryClip(clip)
-                        Toast.makeText(context, context.getString(R.string.logcat_logs_copied, 1), Toast.LENGTH_SHORT).show()
-                        selectedEntry = null
-                    },
+                    onClick = { actions.onCopySelectedEntry(entry) },
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(stringResource(R.string.logcat_btn_copy))
@@ -553,7 +481,7 @@ fun LogcatScreen(
             },
             dismissButton = {
                 TextButton(
-                    onClick = { selectedEntry = null },
+                    onClick = actions.onDismissEntryDialog,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(stringResource(R.string.cd_close))
@@ -563,20 +491,17 @@ fun LogcatScreen(
     }
 
     // --- Clear Dialog ---
-    if (showClearDialog) {
+    if (state.showClearDialog) {
         AlertDialog(
             shape = RoundedCornerShape(16.dp),
-            onDismissRequest = { showClearDialog = false },
+            onDismissRequest = actions.onDismissClearDialog,
             title = { Text(stringResource(R.string.logcat_btn_clear)) },
             text = {
                 Text(stringResource(R.string.logcat_clear_dialog_msg))
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        entries.clear()
-                        showClearDialog = false
-                    },
+                    onClick = actions.onClearScreen,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(stringResource(R.string.logcat_clear_screen))
@@ -584,16 +509,7 @@ fun LogcatScreen(
             },
             dismissButton = {
                 OutlinedButton(
-                    onClick = {
-                        entries.clear()
-                        coroutineScope.launch(Dispatchers.IO) {
-                            runCatching {
-                                client?.open("exec:logcat -c")?.close()
-                            }
-                        }
-                        showClearDialog = false
-                        Toast.makeText(context, context.getString(R.string.logcat_device_buffer_cleared), Toast.LENGTH_SHORT).show()
-                    },
+                    onClick = actions.onClearDeviceBuffer,
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Text(stringResource(R.string.logcat_clear_device_buffer))
@@ -666,7 +582,7 @@ fun LogcatRow(
                 fontSize = 11.sp,
                 fontFamily = FontFamily.Monospace,
                 color = if (entry.level == LogLevel.ERROR || entry.level == LogLevel.FATAL) entry.level.color
-                        else MaterialTheme.colorScheme.onSurface,
+                else MaterialTheme.colorScheme.onSurface,
                 lineHeight = 14.sp
             )
         }

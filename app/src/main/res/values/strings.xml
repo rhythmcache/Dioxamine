@@ -515,6 +515,9 @@
     <string name="logcat_clear_screen">Clear Screen</string>
     <string name="logcat_clear_device_buffer">Clear Device Buffer</string>
     <string name="logcat_btn_toggle_filters">Toggle search and filters</string>
+    <string name="logcat_filter_all">ALL</string>
+    <string name="logcat_detail_time">Time: %1$s</string>
+    <string name="logcat_detail_pid_tid">PID: %1$s  TID: %2$s</string>
 
     <!-- ADB Reboot Options Strings -->
     <string name="adb_reboot_tile_title">Reboot Options</string>

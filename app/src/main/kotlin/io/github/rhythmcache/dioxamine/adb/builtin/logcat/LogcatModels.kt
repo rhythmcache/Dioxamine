@@ -1,5 +1,6 @@
 package io.github.rhythmcache.dioxamine.adb.builtin.logcat
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
 enum class LogLevel(
@@ -28,6 +29,7 @@ enum class LogLevel(
     }
 }
 
+@Immutable
 data class LogcatEntry(
     val id: Long,
     val timestamp: String,
