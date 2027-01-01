@@ -153,6 +153,7 @@ private fun ScrcpyRoute(
         (!config.videoEnabled || config.videoCodec in listOf("h264", "h265")) &&
         (!config.audioEnabled || config.audioCodec == "aac")
 
+    val currentActiveId by rememberUpdatedState(activeId)
     val currentConfig by rememberUpdatedState(config)
     val currentClient by rememberUpdatedState(client)
     val currentApiLevel by rememberUpdatedState(apiLevel)
@@ -182,7 +183,7 @@ private fun ScrcpyRoute(
             onRefreshCameras = {
                 val cfg = currentConfig
                 screenVm.refreshCameras(
-                    activeId = activeId,
+                    activeId = currentActiveId,
                     clientToken = currentClient,
                     appContext = context.applicationContext,
                     supportsCamera = currentApiLevel >= 31,
@@ -192,7 +193,7 @@ private fun ScrcpyRoute(
             onRefreshApps = {
                 val cfg = currentConfig
                 screenVm.refreshApps(
-                    activeId = activeId,
+                    activeId = currentActiveId,
                     clientToken = currentClient,
                     appContext = context.applicationContext,
                     supportsVirtual = currentApiLevel >= 29,
