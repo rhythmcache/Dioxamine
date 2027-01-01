@@ -71,6 +71,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
@@ -86,7 +89,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.CancellationException
 import kotlin.math.roundToInt
 
 private enum class ScrcpyTab { CONFIGURATOR, LOGS, RECORDINGS }
@@ -101,6 +103,25 @@ fun ScrcpyScreen(
     scrcpyVm: ScrcpyViewModel = viewModel(),
     onFullScreenChange: (Boolean) -> Unit = {}
 ) {
+    val screenOwner = rememberViewModelStoreOwner()
+    CompositionLocalProvider(LocalViewModelStoreOwner provides screenOwner) {
+        ScrcpyScreenBody(
+            vm = vm,
+            scrcpyVm = scrcpyVm,
+            onFullScreenChange = onFullScreenChange
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ScrcpyScreenBody(
+    vm: AdbViewModel,
+    scrcpyVm: ScrcpyViewModel,
+    onFullScreenChange: (Boolean) -> Unit
+) {
+    val screenVm: ScrcpyScreenViewModel = viewModel()
+    val discoveryUiState by screenVm.discoveryState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val context = LocalContext.current
     val activeId = vm.activeDeviceId
     val activeConn = activeId?.let { vm.devices[it] }
@@ -200,33 +221,10 @@ fun ScrcpyScreen(
 
     val activeSession = scrcpyVm.activeSession
 
-    var discoveredCameras by remember(activeId) {
-        mutableStateOf(activeId?.let { ScrcpyDiscoveryCache.getCameras(it) } ?: emptyList())
-    }
-    var cameraDiscoveryState by remember(activeId) {
-        mutableStateOf(
-            if (activeId != null && !ScrcpyDiscoveryCache.getCameras(activeId).isNullOrEmpty()) {
-                DiscoveryState.SUCCESS
-            } else {
-                DiscoveryState.IDLE
-            }
-        )
-    }
-    var refreshCamerasTrigger by remember { mutableIntStateOf(0) }
-
-    var discoveredApps by remember(activeId) {
-        mutableStateOf(activeId?.let { ScrcpyDiscoveryCache.getApps(it) } ?: emptyList())
-    }
-    var appDiscoveryState by remember(activeId) {
-        mutableStateOf(
-            if (activeId != null && !ScrcpyDiscoveryCache.getApps(activeId).isNullOrEmpty()) {
-                DiscoveryState.SUCCESS
-            } else {
-                DiscoveryState.IDLE
-            }
-        )
-    }
-    var refreshAppsTrigger by remember { mutableIntStateOf(0) }
+    val discoveredCameras = discoveryUiState.discoveredCameras
+    val cameraDiscoveryState = discoveryUiState.cameraDiscoveryState
+    val discoveredApps = discoveryUiState.discoveredApps
+    val appDiscoveryState = discoveryUiState.appDiscoveryState
 
     val apiLevel = activeConn?.apiLevel ?: 30
     val supportsAudio = apiLevel >= 30
@@ -245,96 +243,15 @@ fun ScrcpyScreen(
         }
     }
 
-    LaunchedEffect(activeId, config.videoSource, refreshCamerasTrigger) {
-        val currentActiveId = activeId ?: return@LaunchedEffect
-        val currentClient = client ?: return@LaunchedEffect
-
-        if (supportsCamera && config.videoSource == "camera") {
-            val cached = ScrcpyDiscoveryCache.getCameras(currentActiveId)
-            if (!cached.isNullOrEmpty()) {
-                discoveredCameras = cached
-                cameraDiscoveryState = DiscoveryState.SUCCESS
-                return@LaunchedEffect
-            }
-            cameraDiscoveryState = DiscoveryState.LOADING
-            try {
-                when (val result = ScrcpyDiscoveryCache.runQuery(currentClient, context, currentActiveId, "list_camera_sizes=true")) {
-                    is DiscoveryQueryResult.Success -> {
-                        val parsed = ScrcpyCameraParser.parse(result.output)
-                        if (parsed.isNotEmpty()) {
-                            ScrcpyDiscoveryCache.setCameras(currentActiveId, parsed)
-                            discoveredCameras = parsed
-                            cameraDiscoveryState = DiscoveryState.SUCCESS
-                        } else {
-                            AppLogger.w("ScrcpyScreen", "Discovered 0 cameras. Output: ${result.output}")
-                            cameraDiscoveryState = DiscoveryState.EMPTY
-                        }
-                    }
-                    is DiscoveryQueryResult.TimedOut -> {
-                        AppLogger.w("ScrcpyScreen", "Camera discovery timed out after ${result.timeoutMs}ms")
-                        cameraDiscoveryState = DiscoveryState.TIMED_OUT
-                    }
-                    is DiscoveryQueryResult.Failed -> {
-                        AppLogger.e("ScrcpyScreen", "Camera discovery failed: ${result.reason}", result.cause)
-                        cameraDiscoveryState = DiscoveryState.FAILED
-                    }
-                }
-            } catch (e: CancellationException) {
-                if (cameraDiscoveryState == DiscoveryState.LOADING) {
-                    cameraDiscoveryState = DiscoveryState.IDLE
-                }
-                throw e
-            } catch (e: Exception) {
-                AppLogger.e("ScrcpyScreen", "Failed to discover cameras", e)
-                cameraDiscoveryState = DiscoveryState.FAILED
-            }
-        }
-    }
-
-    LaunchedEffect(activeId, config.videoSource, refreshAppsTrigger) {
-        val currentActiveId = activeId ?: return@LaunchedEffect
-        val currentClient = client ?: return@LaunchedEffect
-
-        if (supportsVirtual && config.videoSource == "virtual") {
-            val cached = ScrcpyDiscoveryCache.getApps(currentActiveId)
-            if (!cached.isNullOrEmpty()) {
-                discoveredApps = cached
-                appDiscoveryState = DiscoveryState.SUCCESS
-                return@LaunchedEffect
-            }
-            appDiscoveryState = DiscoveryState.LOADING
-            try {
-                when (val result = ScrcpyDiscoveryCache.runQuery(currentClient, context, currentActiveId, "list_apps=true")) {
-                    is DiscoveryQueryResult.Success -> {
-                        val parsed = ScrcpyAppParser.parse(result.output)
-                        if (parsed.isNotEmpty()) {
-                            ScrcpyDiscoveryCache.setApps(currentActiveId, parsed)
-                            discoveredApps = parsed
-                            appDiscoveryState = DiscoveryState.SUCCESS
-                        } else {
-                            AppLogger.w("ScrcpyScreen", "Discovered 0 apps. Output: ${result.output}")
-                            appDiscoveryState = DiscoveryState.EMPTY
-                        }
-                    }
-                    is DiscoveryQueryResult.TimedOut -> {
-                        AppLogger.w("ScrcpyScreen", "App discovery timed out after ${result.timeoutMs}ms")
-                        appDiscoveryState = DiscoveryState.TIMED_OUT
-                    }
-                    is DiscoveryQueryResult.Failed -> {
-                        AppLogger.e("ScrcpyScreen", "App discovery failed: ${result.reason}", result.cause)
-                        appDiscoveryState = DiscoveryState.FAILED
-                    }
-                }
-            } catch (e: CancellationException) {
-                if (appDiscoveryState == DiscoveryState.LOADING) {
-                    appDiscoveryState = DiscoveryState.IDLE
-                }
-                throw e
-            } catch (e: Exception) {
-                AppLogger.e("ScrcpyScreen", "Failed to discover apps", e)
-                appDiscoveryState = DiscoveryState.FAILED
-            }
-        }
+    LaunchedEffect(activeId, client, config.videoSource, supportsCamera, supportsVirtual) {
+        screenVm.syncDiscovery(
+            activeId = activeId,
+            clientToken = client,
+            appContext = context.applicationContext,
+            videoSource = config.videoSource,
+            supportsCamera = supportsCamera,
+            supportsVirtual = supportsVirtual
+        )
     }
 
     val isModeSupported = activeConn == null || activeConn.mode !in setOf(AdbDeviceMode.SIDELOAD, AdbDeviceMode.RECOVERY, AdbDeviceMode.RESCUE)
@@ -716,20 +633,22 @@ fun ScrcpyScreen(
                                                 discoveredApps = discoveredApps,
                                                 appDiscoveryState = appDiscoveryState,
                                                 onRefreshCameras = {
-                                                    activeId?.let { ScrcpyDiscoveryCache.clearCameras(it) }
-                                                    discoveredCameras = emptyList()
-                                                    if (supportsCamera && config.videoSource == "camera") {
-                                                        cameraDiscoveryState = DiscoveryState.LOADING
-                                                    }
-                                                    refreshCamerasTrigger++
+                                                    screenVm.refreshCameras(
+                                                        activeId = activeId,
+                                                        clientToken = client,
+                                                        appContext = context.applicationContext,
+                                                        supportsCamera = supportsCamera,
+                                                        videoSource = config.videoSource
+                                                    )
                                                 },
                                                 onRefreshApps = {
-                                                    activeId?.let { ScrcpyDiscoveryCache.clearApps(it) }
-                                                    discoveredApps = emptyList()
-                                                    if (supportsVirtual && config.videoSource == "virtual") {
-                                                        appDiscoveryState = DiscoveryState.LOADING
-                                                    }
-                                                    refreshAppsTrigger++
+                                                    screenVm.refreshApps(
+                                                        activeId = activeId,
+                                                        clientToken = client,
+                                                        appContext = context.applicationContext,
+                                                        supportsVirtual = supportsVirtual,
+                                                        videoSource = config.videoSource
+                                                    )
                                                 },
                                                 onConfigChange = { config = it },
                                                 onOpenAddDialog = { type ->
