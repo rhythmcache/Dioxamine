@@ -81,15 +81,16 @@ fun FastbootScreen(vm: FastbootViewModel) {
             isPortValid = isPortValid,
             isTcpFormValid = isTcpFormValid,
         ),
-        shell = FastbootShellUiState(
-            logs = vm.logs.toList(),
-            isBusy = vm.isBusy,
-        ),
     )
 
     val actions = remember(vm) {
         FastbootScreenActions(
-            onSelectTopTab = { topTab = it },
+            onSelectTopTab = { tab ->
+                topTab = tab
+                if (tab != FastbootTopTab.ACTIONS) {
+                    activeSubScreen = FastbootSubScreen.TilesList
+                }
+            },
             onToggleConnectorExpanded = { connectorExpanded = !connectorExpanded },
             onOpenAddTcpDialog = {
                 tcpIp = ""
@@ -120,7 +121,6 @@ fun FastbootScreen(vm: FastbootViewModel) {
                 vm.clearOperationStatus()
                 activeSubScreen = destination
             },
-            onClearShellLogs = vm::clearLogs,
         )
     }
 
@@ -139,6 +139,18 @@ fun FastbootScreen(vm: FastbootViewModel) {
                 FastbootSubScreen.TilesList -> {}
             }
         },
+        shellTabSlot = {
+            FastbootShellRoute(vm = vm)
+        },
+    )
+}
+
+@Composable
+private fun FastbootShellRoute(vm: FastbootViewModel) {
+    FastbootShellContent(
+        logs = vm.logs,
+        isBusy = vm.isBusy,
+        onClearLogs = vm::clearLogs,
         shellInputSlot = { modifier ->
             ShellInputBar(vm = vm, modifier = modifier)
         },
@@ -151,7 +163,7 @@ internal fun FastbootScreenContent(
     state: FastbootScreenUiState,
     actions: FastbootScreenActions,
     subScreenSlot: @Composable () -> Unit,
-    shellInputSlot: @Composable (Modifier) -> Unit,
+    shellTabSlot: @Composable () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         FastbootDeviceConnectorCardContent(
@@ -187,11 +199,7 @@ internal fun FastbootScreenContent(
                     }
                 }
                 FastbootTopTab.SHELL -> {
-                    FastbootShellContent(
-                        state = state.shell,
-                        onClearLogs = actions.onClearShellLogs,
-                        shellInputSlot = shellInputSlot,
-                    )
+                    shellTabSlot()
                 }
             }
         }
@@ -470,14 +478,15 @@ private fun FastbootActionsListContent(
 
 @Composable
 private fun FastbootShellContent(
-    state: FastbootShellUiState,
+    logs: List<LogEntry>,
+    isBusy: Boolean,
     onClearLogs: () -> Unit,
     shellInputSlot: @Composable (Modifier) -> Unit,
 ) {
     val listState = rememberLazyListState()
 
-    LaunchedEffect(state.logs.size) {
-        if (state.logs.isNotEmpty()) listState.animateScrollToItem(state.logs.size - 1)
+    LaunchedEffect(logs.size) {
+        if (logs.isNotEmpty()) listState.animateScrollToItem(logs.size - 1)
     }
 
     Column(
@@ -500,7 +509,7 @@ private fun FastbootShellContent(
         }
 
         Box(modifier = Modifier.weight(1f)) {
-            if (state.logs.isEmpty()) {
+            if (logs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
@@ -523,13 +532,13 @@ private fun FastbootShellContent(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(state.logs) { entry -> LogLine(entry) }
+                    items(logs) { entry -> LogLine(entry) }
                     item { Spacer(modifier = Modifier.height(16.dp)) }
                 }
             }
         }
 
-        if (state.isBusy) {
+        if (isBusy) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 

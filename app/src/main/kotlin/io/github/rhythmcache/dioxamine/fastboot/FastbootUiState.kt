@@ -40,12 +40,6 @@ data class FastbootConnectorUiState(
 )
 
 @Immutable
-data class FastbootShellUiState(
-    val logs: List<LogEntry> = emptyList(),
-    val isBusy: Boolean = false,
-)
-
-@Immutable
 data class FastbootScreenUiState(
     val topTab: FastbootTopTab = FastbootTopTab.ACTIONS,
     val isConnected: Boolean = false,
@@ -53,7 +47,6 @@ data class FastbootScreenUiState(
     val lastOperationStatus: OperationStatus = OperationStatus.Idle,
     val actionTiles: List<FastbootActionTileUi> = emptyList(),
     val connector: FastbootConnectorUiState = FastbootConnectorUiState(),
-    val shell: FastbootShellUiState = FastbootShellUiState(),
 )
 
 @Immutable
@@ -70,5 +63,4 @@ data class FastbootScreenActions(
     val onForgetTcpDevice: (String) -> Unit,
     val onDismissOperationStatus: () -> Unit,
     val onOpenActionTile: (FastbootSubScreen) -> Unit,
-    val onClearShellLogs: () -> Unit,
 )
