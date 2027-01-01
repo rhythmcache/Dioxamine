@@ -481,6 +481,7 @@
     <string name="pkg_manager_pulling">Извлечение пакета…</string>
     <string name="pkg_manager_pull_success">Пакет %1$s успешно извлечен</string>
     <string name="pkg_manager_pull_failed">Сбой извлечения: %1$s</string>
+    <string name="pkg_manager_pull_device_changed">Извлечение отменено: активное устройство изменилось с %1$s</string>
     <string name="pkg_manager_uninstall_confirm_title">Удалить приложение?</string>
     <string name="pkg_manager_uninstall_confirm_msg">Вы уверены, что хотите удалить %1$s (%2$s) с целевого устройства?</string>
     <string name="pkg_manager_uninstall_success">Приложение %1$s успешно удалено</string>

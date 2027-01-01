@@ -483,6 +483,7 @@
     <string name="pkg_manager_pulling">Puxando pacote…</string>
     <string name="pkg_manager_pull_success">Puxado %1$s com sucesso</string>
     <string name="pkg_manager_pull_failed">Falha na extração: %1$s</string>
+    <string name="pkg_manager_pull_device_changed">Extração cancelada: o dispositivo ativo mudou de %1$s</string>
     <string name="pkg_manager_uninstall_confirm_title">Desinstalar aplicativo?</string>
     <string name="pkg_manager_uninstall_confirm_msg">Tem certeza de que deseja desinstalar %1$s (%2$s) do dispositivo de destino?</string>
     <string name="pkg_manager_uninstall_success">%1$s desinstalado com sucesso</string>

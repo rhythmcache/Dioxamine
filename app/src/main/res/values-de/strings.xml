@@ -476,6 +476,7 @@
     <string name="pkg_manager_pulling">Paket wird heruntergeladen…</string>
     <string name="pkg_manager_pull_success">%1$s erfolgreich heruntergeladen</string>
     <string name="pkg_manager_pull_failed">Pull fehlgeschlagen: %1$s</string>
+    <string name="pkg_manager_pull_device_changed">Pull abgebrochen: Aktives Gerät wurde von %1$s geändert</string>
     <string name="pkg_manager_uninstall_confirm_title">App deinstallieren?</string>
     <string name="pkg_manager_uninstall_confirm_msg">Möchtest du %1$s (%2$s) wirklich vom Zielgerät deinstallieren?</string>
     <string name="pkg_manager_uninstall_success">%1$s erfolgreich deinstalliert</string>

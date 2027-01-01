@@ -41,27 +41,17 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
-import io.github.rhythmcache.dioxamine.adb.readExactly
-import io.github.rhythmcache.dioxamine.core.AppLogger
-import io.github.rhythmcache.dioxamine.core.LONG_SHELL_TIMEOUT_MS
-import io.github.rhythmcache.dioxamine.core.executeShell
-import kotlinx.coroutines.CancellationException
+import io.github.rhythmcache.dioxamine.core.DeviceConnection
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-enum class AppFilter {
-    ALL, USER, SYSTEM, DISABLED
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PackageManagerScreen(
     vm: AdbViewModel,
@@ -76,64 +66,42 @@ fun PackageManagerScreen(
         }
         current as? ViewModelStoreOwner
     } ?: checkNotNull(LocalViewModelStoreOwner.current)
-    val coroutineScope = rememberCoroutineScope()
-    val opsVm: PackageManagerOperationsViewModel = viewModel(viewModelStoreOwner = activityOwner)
-    val activeOperation by opsVm.activeOperation.collectAsStateWithLifecycle()
-    val operationEvent by opsVm.latestEvent.collectAsStateWithLifecycle()
+    val screenOwner = rememberViewModelStoreOwner()
     val activeDeviceId = vm.activeDeviceId
     val client = vm.activeClient()
     val activeConn = vm.devices[activeDeviceId]
 
-    val appList = remember { mutableStateListOf<AppPackageItem>() }
-    var isLoading by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var isSearchActive by remember { mutableStateOf(false) }
-    var selectedFilter by remember { mutableStateOf(AppFilter.ALL) }
-    var filterDropdownExpanded by remember { mutableStateOf(false) }
+    CompositionLocalProvider(LocalViewModelStoreOwner provides screenOwner) {
+        PackageManagerRoute(
+            activityOwner = activityOwner,
+            activeDeviceId = activeDeviceId,
+            client = client,
+            activeConn = activeConn,
+            onBack = onBack,
+        )
+    }
+}
 
-    var selectedAppForInfo by remember { mutableStateOf<AppPackageItem?>(null) }
-    var selectedAppForPermissions by remember { mutableStateOf<AppPackageItem?>(null) }
-    var selectedAppForUninstall by remember { mutableStateOf<AppPackageItem?>(null) }
-
-    var isOperating by remember { mutableStateOf(false) }
-    var operationProgressMsg by remember { mutableStateOf<String?>(null) }
-
-    var selectedAppForPull by remember { mutableStateOf<AppPackageItem?>(null) }
-
-    // derivedStateOf also notices changed rows, not only added or removed ones.
-    val allCount by remember { derivedStateOf { appList.size } }
-    val userCount by remember { derivedStateOf { appList.count { !it.isSystem } } }
-    val systemCount by remember { derivedStateOf { appList.count { it.isSystem } } }
-    val disabledCount by remember { derivedStateOf { appList.count { !it.isEnabled } } }
+@Composable
+private fun PackageManagerRoute(
+    activityOwner: ViewModelStoreOwner,
+    activeDeviceId: String?,
+    client: AdbClient?,
+    activeConn: DeviceConnection?,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val pkgVm: PackageManagerViewModel = viewModel()
+    val opsVm: PackageManagerOperationsViewModel = viewModel(viewModelStoreOwner = activityOwner)
+    val uiState by pkgVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val toastEvent by pkgVm.toastEvent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val activeOperation by opsVm.activeOperation.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+    val operationEvent by opsVm.latestEvent.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
 
     val pullLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
-        val app = selectedAppForPull ?: return@rememberLauncherForActivityResult
-        if (uri == null || client == null) return@rememberLauncherForActivityResult
-
-        coroutineScope.launch(Dispatchers.IO) {
-            isOperating = true
-            operationProgressMsg = context.getString(R.string.pkg_manager_pulling)
-            try {
-                PackageManagerHelpers.pullPackage(context, client, app, uri)
-
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, context.getString(R.string.pkg_manager_pull_success, app.label), Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                AppLogger.e("PkgManager", "Pull failed for ${app.packageName}", e)
-                withContext(Dispatchers.Main) {
-                    Toast.makeText(context, context.getString(R.string.pkg_manager_pull_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
-                }
-            } finally {
-                withContext(Dispatchers.Main) {
-                    isOperating = false
-                    operationProgressMsg = null
-                    selectedAppForPull = null
-                }
-            }
-        }
+        pkgVm.handlePullResult(context.applicationContext, uri)
     }
 
     val installPickerLauncher = rememberLauncherForActivityResult(
@@ -146,54 +114,38 @@ fun PackageManagerScreen(
         opsVm.startPendingInstall(context.applicationContext, uris)
     }
 
-    var loadJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(activeDeviceId, client, activeConn?.supportsShellV2, activeConn?.label) {
+        val bridge = if (activeDeviceId != null && client != null && activeConn != null) {
+            AdbPackageManagerClientBridge(
+                deviceId = activeDeviceId,
+                deviceLabel = activeConn.label,
+                client = client,
+                supportsShellV2 = activeConn.supportsShellV2
+            )
+        } else {
+            null
+        }
+        pkgVm.updateConnection(bridge, context.applicationContext)
+    }
 
-    fun loadPackages() {
-        val activeClient = client ?: return
-        loadJob?.cancel()
-        isLoading = true
-        appList.clear()
-
-        loadJob = coroutineScope.launch(Dispatchers.IO) {
-            val currentJob = coroutineContext[Job]
-            try {
-                PackageManagerHelpers.streamPackages(context, activeClient) { item ->
-                    withContext(Dispatchers.Main) {
-                        if (loadJob === currentJob) {
-                            appList.add(item)
-                        }
-                    }
-                }
-                withContext(Dispatchers.Main) {
-                    if (loadJob === currentJob) {
-                        isLoading = false
-                    }
-                }
-            } catch (e: CancellationException) {
-                // Normal cancellation when navigating away or reloading
-                throw e
-            } catch (err: Exception) {
-                AppLogger.e("PKGDUMP_DIAGNOSTIC", ">>> [PKGDUMP_DIAGNOSTIC] STREAM_FAILED: ${err.message}", err)
-                withContext(Dispatchers.Main) {
-                    if (loadJob === currentJob) {
-                        isLoading = false
-                        Toast.makeText(context, context.getString(R.string.pkg_manager_dump_failed, err.message ?: ""), Toast.LENGTH_LONG).show()
-                    }
+    LaunchedEffect(toastEvent) {
+        val event = toastEvent ?: return@LaunchedEffect
+        val message = when (event) {
+            is PackageManagerToast.Resource -> {
+                if (event.formatArgs.isEmpty()) {
+                    context.getString(event.resId)
+                } else {
+                    context.getString(event.resId, *event.formatArgs.toTypedArray())
                 }
             }
+            is PackageManagerToast.Text -> event.message
         }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            loadJob?.cancel()
-        }
-    }
-
-    LaunchedEffect(client) {
-        if (appList.isEmpty() && client != null) {
-            loadPackages()
-        }
+        Toast.makeText(
+            context,
+            message,
+            if (event.isLong) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+        ).show()
+        pkgVm.consumeToast(event.id)
     }
 
     LaunchedEffect(operationEvent, activeDeviceId) {
@@ -206,7 +158,7 @@ fun PackageManagerScreen(
                     Toast.LENGTH_SHORT
                 ).show()
                 if (PackageManagerOperationsViewModel.shouldRefreshForDevice(event, activeDeviceId)) {
-                    loadPackages()
+                    pkgVm.loadPackages(context.applicationContext)
                 }
             }
             is PackageOperationEvent.InstallFailed -> {
@@ -217,9 +169,7 @@ fun PackageManagerScreen(
                 ).show()
             }
             is PackageOperationEvent.UninstallSucceeded -> {
-                if (PackageManagerOperationsViewModel.shouldRefreshForDevice(event, activeDeviceId)) {
-                    appList.removeAll { it.packageName == event.packageName }
-                }
+                pkgVm.removePackageIfActive(event.deviceId, event.packageName)
                 Toast.makeText(
                     context,
                     "${context.getString(R.string.pkg_manager_uninstall_success, event.appLabel)} (${event.deviceLabel})",
@@ -237,36 +187,92 @@ fun PackageManagerScreen(
         opsVm.consumeEvent(event.id)
     }
 
-    val filteredApps by remember { derivedStateOf {
-        appList.filter { app ->
-            val matchesFilter = when (selectedFilter) {
-                AppFilter.ALL -> true
-                AppFilter.USER -> !app.isSystem
-                AppFilter.SYSTEM -> app.isSystem
-                AppFilter.DISABLED -> !app.isEnabled
-            }
-            val matchesSearch = searchQuery.isBlank() ||
-                    app.label.contains(searchQuery, ignoreCase = true) ||
-                    app.packageName.contains(searchQuery, ignoreCase = true)
-
-            matchesFilter && matchesSearch
-        }
-    } }
-
     BackHandler {
-        if (selectedAppForInfo != null) {
-            selectedAppForInfo = null
-        } else if (selectedAppForUninstall != null) {
-            selectedAppForUninstall = null
-        } else if (selectedAppForPull != null) {
-            selectedAppForPull = null
-        } else if (isSearchActive) {
-            isSearchActive = false
-            searchQuery = ""
+        if (uiState.selectedAppForInfo != null) {
+            pkgVm.showInfoDialog(null)
+        } else if (uiState.selectedAppForUninstall != null) {
+            pkgVm.showUninstallDialog(null)
+        } else if (uiState.hasPendingPull) {
+            pkgVm.cancelPendingPull()
+        } else if (uiState.isSearchActive) {
+            pkgVm.closeSearch()
         } else {
             onBack()
         }
     }
+
+    val actions = remember(pkgVm, opsVm, activeDeviceId, client, activeConn, context, onBack) {
+        PackageManagerActions(
+            onBack = onBack,
+            onSearchQueryChange = pkgVm::onSearchQueryChange,
+            onToggleSearchActive = pkgVm::toggleSearchActive,
+            onCloseSearch = pkgVm::closeSearch,
+            onRefresh = { pkgVm.loadPackages(context.applicationContext) },
+            onFilterDropdownExpandedChange = pkgVm::setFilterDropdownExpanded,
+            onSelectFilter = pkgVm::selectFilter,
+            onInstallClick = {
+                val currentClient = client ?: return@PackageManagerActions
+                val currentConn = activeConn ?: return@PackageManagerActions
+                val currentId = activeDeviceId ?: return@PackageManagerActions
+                opsVm.setPendingInstallTarget(
+                    AdbPackageTargetHandle(
+                        deviceId = currentId,
+                        deviceLabel = currentConn.label,
+                        client = currentClient,
+                        supportsShellV2 = currentConn.supportsShellV2
+                    )
+                )
+                installPickerLauncher.launch(arrayOf("*/*"))
+            },
+            onEnableDisableApp = pkgVm::toggleEnableDisable,
+            onForceStopApp = pkgVm::forceStop,
+            onPullApp = { app ->
+                if (pkgVm.requestPull(app)) {
+                    val suffix = if (app.hasSplits) ".apks" else ".apk"
+                    val defaultName = "${app.packageName}_v${app.versionName}$suffix"
+                    pullLauncher.launch(defaultName)
+                }
+            },
+            onRequestUninstallApp = { app -> pkgVm.showUninstallDialog(app) },
+            onConfirmUninstallApp = { appToUninstall ->
+                pkgVm.showUninstallDialog(null)
+                val currentClient = client ?: return@PackageManagerActions
+                val currentConn = activeConn ?: return@PackageManagerActions
+                val currentId = activeDeviceId ?: return@PackageManagerActions
+                val target = AdbPackageTargetHandle(
+                    deviceId = currentId,
+                    deviceLabel = currentConn.label,
+                    client = currentClient,
+                    supportsShellV2 = currentConn.supportsShellV2
+                )
+                opsVm.startUninstall(target, appToUninstall.packageName, appToUninstall.label)
+            },
+            onDismissUninstallDialog = { pkgVm.showUninstallDialog(null) },
+            onOpenPermissionsDialog = { app -> pkgVm.showPermissionsDialog(app) },
+            onDismissPermissionsDialog = { pkgVm.showPermissionsDialog(null) },
+            onGrantPermission = pkgVm::grantPermission,
+            onOpenInfoDialog = { app -> pkgVm.showInfoDialog(app) },
+            onDismissInfoDialog = { pkgVm.showInfoDialog(null) },
+            onOpenAppSettings = pkgVm::openAppSettings,
+        )
+    }
+
+    PackageManagerContent(
+        state = uiState.copy(
+            activeOperation = activeOperation,
+            canInstall = client != null && activeConn != null,
+        ),
+        actions = actions,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PackageManagerContent(
+    state: PackageManagerUiState,
+    actions: PackageManagerActions,
+) {
+    val filteredApps = state.filteredApps
 
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(
@@ -277,10 +283,10 @@ fun PackageManagerScreen(
                 TopAppBar(
                     windowInsets = WindowInsets(0, 0, 0, 0),
                     title = {
-                        if (isSearchActive) {
+                        if (state.isSearchActive) {
                             TextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
+                                value = state.searchQuery,
+                                onValueChange = actions.onSearchQueryChange,
                                 placeholder = { Text(stringResource(R.string.pkg_manager_search_hint)) },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -299,11 +305,11 @@ fun PackageManagerScreen(
                                 )
                                 Text(
                                     text = "${filteredApps.size} packages (${
-                                        when (selectedFilter) {
-                                            AppFilter.ALL -> "All: $allCount"
-                                            AppFilter.USER -> "User: $userCount"
-                                            AppFilter.SYSTEM -> "System: $systemCount"
-                                            AppFilter.DISABLED -> "Disabled: $disabledCount"
+                                        when (state.selectedFilter) {
+                                            AppFilter.ALL -> "All: ${state.allCount}"
+                                            AppFilter.USER -> "User: ${state.userCount}"
+                                            AppFilter.SYSTEM -> "System: ${state.systemCount}"
+                                            AppFilter.DISABLED -> "Disabled: ${state.disabledCount}"
                                         }
                                     })",
                                     style = MaterialTheme.typography.labelSmall,
@@ -314,90 +320,80 @@ fun PackageManagerScreen(
                     },
                     navigationIcon = {
                         IconButton(onClick = {
-                            if (isSearchActive) {
-                                isSearchActive = false
-                                searchQuery = ""
+                            if (state.isSearchActive) {
+                                actions.onCloseSearch()
                             } else {
-                                onBack()
+                                actions.onBack()
                             }
                         }) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                         }
                     },
                     actions = {
-                        IconButton(onClick = { isSearchActive = !isSearchActive }) {
+                        IconButton(onClick = actions.onToggleSearchActive) {
                             Icon(
-                                if (isSearchActive) Icons.Default.Close else Icons.Default.Search,
+                                if (state.isSearchActive) Icons.Default.Close else Icons.Default.Search,
                                 contentDescription = null
                             )
                         }
 
-                        IconButton(onClick = { loadPackages() }) {
+                        IconButton(onClick = actions.onRefresh) {
                             Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.cd_refresh))
                         }
 
                         Box {
-                            IconButton(onClick = { filterDropdownExpanded = true }) {
+                            IconButton(onClick = { actions.onFilterDropdownExpandedChange(true) }) {
                                 Icon(Icons.Default.FilterList, contentDescription = null)
                             }
                             DropdownMenu(
-                                expanded = filterDropdownExpanded,
-                                onDismissRequest = { filterDropdownExpanded = false }
+                                expanded = state.filterDropdownExpanded,
+                                onDismissRequest = { actions.onFilterDropdownExpandedChange(false) }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("${stringResource(R.string.pkg_manager_filter_all)} ($allCount)") },
-                                    onClick = { selectedFilter = AppFilter.ALL; filterDropdownExpanded = false },
-                                    leadingIcon = { if (selectedFilter == AppFilter.ALL) Icon(Icons.Default.Check, null) }
+                                    text = { Text("${stringResource(R.string.pkg_manager_filter_all)} (${state.allCount})") },
+                                    onClick = { actions.onSelectFilter(AppFilter.ALL) },
+                                    leadingIcon = { if (state.selectedFilter == AppFilter.ALL) Icon(Icons.Default.Check, null) }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("${stringResource(R.string.pkg_manager_filter_user)} ($userCount)") },
-                                    onClick = { selectedFilter = AppFilter.USER; filterDropdownExpanded = false },
-                                    leadingIcon = { if (selectedFilter == AppFilter.USER) Icon(Icons.Default.Check, null) }
+                                    text = { Text("${stringResource(R.string.pkg_manager_filter_user)} (${state.userCount})") },
+                                    onClick = { actions.onSelectFilter(AppFilter.USER) },
+                                    leadingIcon = { if (state.selectedFilter == AppFilter.USER) Icon(Icons.Default.Check, null) }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("${stringResource(R.string.pkg_manager_filter_system)} ($systemCount)") },
-                                    onClick = { selectedFilter = AppFilter.SYSTEM; filterDropdownExpanded = false },
-                                    leadingIcon = { if (selectedFilter == AppFilter.SYSTEM) Icon(Icons.Default.Check, null) }
+                                    text = { Text("${stringResource(R.string.pkg_manager_filter_system)} (${state.systemCount})") },
+                                    onClick = { actions.onSelectFilter(AppFilter.SYSTEM) },
+                                    leadingIcon = { if (state.selectedFilter == AppFilter.SYSTEM) Icon(Icons.Default.Check, null) }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("${stringResource(R.string.pkg_manager_filter_disabled)} ($disabledCount)") },
-                                    onClick = { selectedFilter = AppFilter.DISABLED; filterDropdownExpanded = false },
-                                    leadingIcon = { if (selectedFilter == AppFilter.DISABLED) Icon(Icons.Default.Check, null) }
+                                    text = { Text("${stringResource(R.string.pkg_manager_filter_disabled)} (${state.disabledCount})") },
+                                    onClick = { actions.onSelectFilter(AppFilter.DISABLED) },
+                                    leadingIcon = { if (state.selectedFilter == AppFilter.DISABLED) Icon(Icons.Default.Check, null) }
                                 )
                             }
                         }
 
                         IconButton(
-                            enabled = activeOperation == null && client != null && activeConn != null,
-                            onClick = {
-                                val currentClient = client ?: return@IconButton
-                                val currentConn = activeConn ?: return@IconButton
-                                val currentId = activeDeviceId ?: return@IconButton
-                                opsVm.setPendingInstallTarget(
-                                    AdbPackageTargetHandle(
-                                        deviceId = currentId,
-                                        deviceLabel = currentConn.label,
-                                        client = currentClient,
-                                        supportsShellV2 = currentConn.supportsShellV2
-                                    )
-                                )
-                                installPickerLauncher.launch(arrayOf("*/*"))
-                            }
+                            enabled = state.activeOperation == null && state.canInstall,
+                            onClick = actions.onInstallClick
                         ) {
                             Icon(Icons.Default.Add, contentDescription = stringResource(R.string.pkg_manager_install_apks))
                         }
                     }
                 )
 
-                val activeOp = activeOperation
-                val progressText = operationProgressMsg ?: activeOp?.let { op ->
-                    val base = when (op.kind) {
-                        PackageOperationKind.INSTALL -> stringResource(R.string.pkg_manager_installing)
-                        PackageOperationKind.UNINSTALL -> stringResource(R.string.pkg_manager_action_uninstall)
+                val activeOp = state.activeOperation
+                val progressText = when {
+                    state.isPulling -> stringResource(R.string.pkg_manager_pulling)
+                    activeOp != null -> {
+                        val base = when (activeOp.kind) {
+                            PackageOperationKind.INSTALL -> stringResource(R.string.pkg_manager_installing)
+                            PackageOperationKind.UNINSTALL -> stringResource(R.string.pkg_manager_action_uninstall)
+                        }
+                        "$base (${activeOp.deviceLabel})"
                     }
-                    "$base (${op.deviceLabel})"
+                    else -> null
                 }
-                if (isLoading || isOperating || activeOp != null) {
+                if (state.isLoading || state.isPulling || activeOp != null) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     if (progressText != null) {
                         Text(
@@ -412,7 +408,7 @@ fun PackageManagerScreen(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            if (filteredApps.isEmpty() && !isLoading) {
+            if (filteredApps.isEmpty() && !state.isLoading) {
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -439,51 +435,12 @@ fun PackageManagerScreen(
                     items(filteredApps, key = { it.packageName }) { app ->
                         AppTileItem(
                             app = app,
-                            onEnableDisable = {
-                                if (client == null || activeConn == null) return@AppTileItem
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    val action = if (app.isEnabled) "disable-user --user 0" else "enable"
-                                    val cmd = "pm $action ${app.packageName}"
-                                    val out = client.executeShell(cmd, activeConn.supportsShellV2)
-                                    val success = out.contains(app.packageName, ignoreCase = true) || out.contains("new state", ignoreCase = true) || out.isBlank()
-                                    withContext(Dispatchers.Main) {
-                                        if (success) {
-                                            val index = appList.indexOfFirst { it.packageName == app.packageName }
-                                            if (index >= 0) {
-                                                appList[index] = appList[index].copy(isEnabled = !app.isEnabled)
-                                            }
-                                            val msgRes = if (app.isEnabled) R.string.pkg_manager_disable_success else R.string.pkg_manager_enable_success
-                                            Toast.makeText(context, context.getString(msgRes, app.label), Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            Toast.makeText(context, out.trim(), Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                }
-                            },
-                            onForceStop = {
-                                if (client == null || activeConn == null) return@AppTileItem
-                                coroutineScope.launch(Dispatchers.IO) {
-                                    client.executeShell("am force-stop ${app.packageName}", activeConn.supportsShellV2)
-                                    withContext(Dispatchers.Main) {
-                                        Toast.makeText(context, context.getString(R.string.pkg_manager_force_stop_success, app.label), Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            },
-                            onPull = {
-                                selectedAppForPull = app
-                                val suffix = if (app.hasSplits) ".apks" else ".apk"
-                                val defaultName = "${app.packageName}_v${app.versionName}$suffix"
-                                pullLauncher.launch(defaultName)
-                            },
-                            onUninstall = {
-                                selectedAppForUninstall = app
-                            },
-                            onPermissions = {
-                                selectedAppForPermissions = app
-                            },
-                            onInfo = {
-                                selectedAppForInfo = app
-                            }
+                            onEnableDisable = { actions.onEnableDisableApp(app) },
+                            onForceStop = { actions.onForceStopApp(app) },
+                            onPull = { actions.onPullApp(app) },
+                            onUninstall = { actions.onRequestUninstallApp(app) },
+                            onPermissions = { actions.onOpenPermissionsDialog(app) },
+                            onInfo = { actions.onOpenInfoDialog(app) }
                         )
                     }
                 }
@@ -491,79 +448,40 @@ fun PackageManagerScreen(
         }
     }
 
-    selectedAppForUninstall?.let { app ->
+    state.selectedAppForUninstall?.let { app ->
         AlertDialog(
-            onDismissRequest = { selectedAppForUninstall = null },
+            onDismissRequest = actions.onDismissUninstallDialog,
             title = { Text(stringResource(R.string.pkg_manager_uninstall_confirm_title)) },
             text = { Text(stringResource(R.string.pkg_manager_uninstall_confirm_msg, app.label, app.packageName)) },
             confirmButton = {
                 TextButton(
-                    enabled = activeOperation == null,
-                    onClick = {
-                        val appToUninstall = app
-                        selectedAppForUninstall = null
-                        val currentClient = client ?: return@TextButton
-                        val currentConn = activeConn ?: return@TextButton
-                        val currentId = activeDeviceId ?: return@TextButton
-                        val target = AdbPackageTargetHandle(
-                            deviceId = currentId,
-                            deviceLabel = currentConn.label,
-                            client = currentClient,
-                            supportsShellV2 = currentConn.supportsShellV2
-                        )
-                        opsVm.startUninstall(target, appToUninstall.packageName, appToUninstall.label)
-                    }
+                    enabled = state.activeOperation == null,
+                    onClick = { actions.onConfirmUninstallApp(app) }
                 ) {
                     Text(stringResource(R.string.pkg_manager_action_uninstall), color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { selectedAppForUninstall = null }) {
+                TextButton(onClick = actions.onDismissUninstallDialog) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             }
         )
     }
 
-    selectedAppForInfo?.let { app ->
+    state.selectedAppForInfo?.let { app ->
         AppInfoDialog(
             app = app,
-            onDismiss = { selectedAppForInfo = null },
-            onOpenSettings = {
-                if (client != null && activeConn != null) {
-                    coroutineScope.launch(Dispatchers.IO) {
-                        client.executeShell("am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:${app.packageName}", activeConn.supportsShellV2)
-                    }
-                }
-            }
+            onDismiss = actions.onDismissInfoDialog,
+            onOpenSettings = { actions.onOpenAppSettings(app) }
         )
     }
 
-    selectedAppForPermissions?.let { app ->
+    state.selectedAppForPermissions?.let { app ->
         AppPermissionsDialog(
             app = app,
-            onDismiss = { selectedAppForPermissions = null },
-            onGrantPermission = { name, cmd ->
-                if (client != null && activeConn != null) {
-                    coroutineScope.launch(Dispatchers.IO) {
-                        val out = client.executeShell(cmd, activeConn.supportsShellV2).trim()
-                        val isError = out.contains("Error", ignoreCase = true) ||
-                                out.contains("Exception", ignoreCase = true) ||
-                                out.contains("SecurityException", ignoreCase = true) ||
-                                out.contains("not requested", ignoreCase = true) ||
-                                out.contains("Operation not allowed", ignoreCase = true) ||
-                                out.contains("Failure", ignoreCase = true) ||
-                                out.contains("unknown", ignoreCase = true)
-                        withContext(Dispatchers.Main) {
-                            if (isError) {
-                                Toast.makeText(context, context.getString(R.string.pkg_manager_perm_failed, out), Toast.LENGTH_LONG).show()
-                            } else {
-                                Toast.makeText(context, context.getString(R.string.pkg_manager_perm_granted, name), Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    }
-                }
-            }
+            onDismiss = actions.onDismissPermissionsDialog,
+            onGrantPermission = actions.onGrantPermission
         )
     }
 }

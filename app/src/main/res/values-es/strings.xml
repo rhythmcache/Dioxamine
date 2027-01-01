@@ -476,6 +476,7 @@
     <string name="pkg_manager_pulling">Descargando paquete…</string>
     <string name="pkg_manager_pull_success">Se ha descargado %1$s correctamente</string>
     <string name="pkg_manager_pull_failed">Error al descargar: %1$s</string>
+    <string name="pkg_manager_pull_device_changed">Descarga cancelada: el dispositivo activo cambió desde %1$s</string>
     <string name="pkg_manager_uninstall_confirm_title">¿Desinstalar aplicación?</string>
     <string name="pkg_manager_uninstall_confirm_msg">¿Seguro que quieres desinstalar %1$s (%2$s) del dispositivo de destino?</string>
     <string name="pkg_manager_uninstall_success">Se ha desinstalado %1$s correctamente</string>
