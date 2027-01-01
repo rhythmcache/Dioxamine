@@ -4,6 +4,12 @@ import android.view.SurfaceHolder
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.input.TextFieldValue
 
+internal enum class ScrcpyTab {
+    CONFIGURATOR,
+    LOGS,
+    RECORDINGS
+}
+
 @Immutable
 internal data class ScrcpyPlayerActions(
     val onEnsureUhidDevices: () -> Unit,
@@ -28,12 +34,6 @@ internal data class ScrcpyPlayerActions(
     val onSurfaceDestroyed: () -> Unit
 )
 
-internal enum class ScrcpyTab {
-    CONFIGURATOR,
-    LOGS,
-    RECORDINGS
-}
-
 @Immutable
 internal data class ScrcpyScreenUiState(
     val selectedTab: ScrcpyTab = ScrcpyTab.CONFIGURATOR,
@@ -49,6 +49,43 @@ internal data class ScrcpyScreenUiState(
     val activeAddDialog: AddCustomDialogType? = null,
     val dialogInputValue: String = "",
     val dialogErrorUseInvalidNum: Boolean = false
+)
+
+@Immutable
+internal data class ScrcpyRouteUiState(
+    val screen: ScrcpyScreenUiState,
+    val discovery: ScrcpyDiscoveryUiState,
+    val session: ScrcpySessionUiState,
+    val isDeviceConnected: Boolean,
+    val deviceKey: String?,
+    val targetLabel: String?,
+    val targetAndroidVersion: String?,
+    val isModeSupported: Boolean,
+    val unsupportedModeName: String,
+    val apiLevel: Int,
+    val supportsAudio: Boolean,
+    val supportsCamera: Boolean,
+    val supportsVirtual: Boolean
+)
+
+@Immutable
+internal data class ScrcpyConfiguratorActions(
+    val onDismissError: () -> Unit,
+    val onSelectTab: (ScrcpyTab) -> Unit,
+    val onRefreshCameras: () -> Unit,
+    val onRefreshApps: () -> Unit,
+    val onConfigChange: (ScrcpyConfig) -> Unit,
+    val onDisplayConfigChange: (ScrcpyConfig) -> Unit,
+    val onOpenAddDialog: (AddCustomDialogType) -> Unit,
+    val onDialogInputChange: (String) -> Unit,
+    val onConfirmAddDialog: () -> Unit,
+    val onDismissAddDialog: () -> Unit,
+    val onShowFloatingNavChange: (Boolean) -> Unit,
+    val onShowTouchpadChange: (Boolean) -> Unit,
+    val onShowKeyboardChange: (Boolean) -> Unit,
+    val onSetRememberSettings: (Boolean) -> Unit,
+    val onResetDefaults: () -> Unit,
+    val onStartOrStopMirroring: () -> Unit
 )
 
 internal sealed interface ScrcpyScreenToast {

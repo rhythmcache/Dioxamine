@@ -1,0 +1,114 @@
+package io.github.rhythmcache.dioxamine.scrcpy
+
+import android.content.Context
+import android.view.Surface
+import android.view.SurfaceHolder
+import androidx.compose.ui.text.input.TextFieldValue
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ScrcpyViewModelTest {
+
+    private class FakeSessionHandle : ScrcpySessionHandle {
+        override var clipboardSyncEnabled: Boolean = false
+        var startCount = 0
+        var stopCount = 0
+        var detachCount = 0
+        var startRecordingCount = 0
+        var stopRecordingCount = 0
+        val stopJob = Job().apply { complete() }
+
+        override fun start(holder: SurfaceHolder?) {
+            startCount++
+        }
+
+        override fun stop(): Job {
+            stopCount++
+            return stopJob
+        }
+
+        override fun attachSurface(surface: Surface) {}
+        override fun detachSurface() {
+            detachCount++
+        }
+
+        override fun startRecording() {
+            startRecordingCount++
+        }
+
+        override fun stopRecording() {
+            stopRecordingCount++
+        }
+
+        override fun ensureUhidDevices() {}
+        override fun sendCameraSetTorch(on: Boolean) {}
+        override fun sendRotateDevice() {}
+        override fun sendSetClipboard(text: String, paste: Boolean) {}
+        override fun sendNavBack() {}
+        override fun sendNavHome() {}
+        override fun sendNavRecents() {}
+        override fun sendKeycode(action: Int, keycode: Int) {}
+        override fun sendTouchEvent(action: Int, pointerId: Long, x: Float, y: Float, vw: Int, vh: Int) {}
+        override fun sendMouseMove(dx: Int, dy: Int) {}
+        override fun setMouseButtonState(buttons: Int) {}
+        override fun clickMouseButton(buttonMask: Int) {}
+        override fun sendMouseScroll(wheel: Int, hPan: Int) {}
+        override fun sendKeyStroke(hidKeyCode: Int) {}
+        override fun handleImeValueChange(newBuffer: TextFieldValue, sentinel: String): TextFieldValue = newBuffer
+    }
+
+    @Test
+    fun startMirroring_invalidConfig_setsValidationErrorsAndDoesNotStart() {
+        var created = 0
+        val vm = ScrcpyViewModel { _, _, _, _, _, _, _ ->
+            created++
+            FakeSessionHandle()
+        }
+
+        val invalidConfig = ScrcpyConfig(videoEnabled = false, audioEnabled = false)
+        vm.startMirroring(null, null, Any(), invalidConfig, apiLevel = 30)
+
+        assertEquals(0, created)
+        assertFalse(vm.sessionState.value.isMirroring)
+        assertTrue(vm.sessionState.value.validationErrors.isNotEmpty())
+    }
+
+    @Test
+    fun startStopAndRecording_updatesStateAndAwaitsTeardown() = runBlocking {
+        val handle = FakeSessionHandle()
+        lateinit var triggerRecording: (Boolean) -> Unit
+        lateinit var triggerError: (String) -> Unit
+        val vm = ScrcpyViewModel { _, _, _, _, onError, onRecordingStateChanged, _ ->
+            triggerError = onError
+            triggerRecording = onRecordingStateChanged
+            handle
+        }
+
+        vm.startMirroring(null, null, Any(), ScrcpyConfig(videoEnabled = false, audioEnabled = true), apiLevel = 30)
+        assertEquals(1, handle.startCount)
+        assertTrue(vm.sessionState.value.isMirroring)
+
+        vm.toggleRecording()
+        assertEquals(1, handle.startRecordingCount)
+        triggerRecording(true)
+        assertTrue(vm.sessionState.value.isRecording)
+
+        vm.onSurfaceDestroyed()
+        assertEquals(1, handle.detachCount)
+        assertTrue(vm.sessionState.value.isMirroring)
+
+        triggerError("connection lost")
+        assertEquals("connection lost", vm.sessionState.value.errorMessage)
+        assertFalse(vm.sessionState.value.isMirroring)
+        assertFalse(vm.sessionState.value.isRecording)
+        assertEquals(1, handle.stopCount)
+        assertNull(vm.sessionState.value.activeSessionConfig)
+
+        vm.awaitPreviousTeardown()
+    }
+}
