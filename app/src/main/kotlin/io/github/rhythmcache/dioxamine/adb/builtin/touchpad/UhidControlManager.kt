@@ -191,11 +191,16 @@ class UhidControlManager(
                 AppLogger.i(TAG, "Starting server: $serverCmd")
 
                 launch {
+                    var stream: AdbStream? = null
                     try {
-                        val stream = client.open("shell:$serverCmd")
+                        stream = client.open("shell:$serverCmd")
+                        if (!isActive || !isRunning) {
+                            runCatching { stream.close() }
+                            return@launch
+                        }
                         serverStream = stream
                         val buf = ByteArray(4096)
-                        while (isActive) {
+                        while (isActive && isRunning) {
                             val n = stream.read(buf)
                             if (n == -1) break
                         }
@@ -203,6 +208,8 @@ class UhidControlManager(
                         if (isRunning) {
                             AppLogger.e(TAG, "Server shell stopped: ${e.message}")
                         }
+                    } finally {
+                        runCatching { stream?.close() }
                     }
                 }
 

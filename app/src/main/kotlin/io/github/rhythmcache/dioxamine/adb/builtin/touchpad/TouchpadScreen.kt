@@ -46,11 +46,15 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 // Static immutable list of function keys (hoisted outside composables)
@@ -61,95 +65,83 @@ private val FUNCTION_KEYS = arrayOf(
     "F10" to HidKeyCodes.KEY_F10, "F11" to HidKeyCodes.KEY_F11, "F12" to HidKeyCodes.KEY_F12
 )
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TouchpadScreen(
     vm: AdbViewModel,
     onBack: () -> Unit
 ) {
-    val context = LocalContext.current
     val client = vm.activeClient()
-    val haptics = LocalHapticFeedback.current
+    val owner = rememberViewModelStoreOwner()
 
-    var isConnected by remember { mutableStateOf(false) }
-    var isConnecting by remember { mutableStateOf(true) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
+    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+        TouchpadRoute(
+            client = client,
+            onBack = onBack,
+        )
+    }
+}
 
-    // Tab state: 0 = TouchPad, 1 = PC Keyboard
-    var selectedTab by remember { mutableIntStateOf(0) }
+@Composable
+private fun TouchpadRoute(
+    client: AdbClient?,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val touchpadVm: TouchpadViewModel = viewModel(
+        factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return TouchpadViewModel(
+                    appContext = context.applicationContext,
+                    initialClient = client,
+                ) as T
+            }
+        }
+    )
+    val state by touchpadVm.uiState.collectAsState(context = Dispatchers.Main.immediate)
 
-    var sensitivity by remember { mutableFloatStateOf(1.2f) }
-    var showSettings by remember { mutableStateOf(false) }
-    var showQuickImeOnTouchpad by remember { mutableStateOf(false) }
-
-    // Active Modifier Latches
-    var ctrlLatched by remember { mutableStateOf(false) }
-    var altLatched by remember { mutableStateOf(false) }
-    var shiftLatched by remember { mutableStateOf(false) }
-    var metaLatched by remember { mutableStateOf(false) }
-
-    fun getActiveModifiers(): Int {
-        var mods = HidKeyCodes.MOD_NONE
-        if (ctrlLatched) mods = mods or HidKeyCodes.MOD_LEFT_CTRL
-        if (altLatched) mods = mods or HidKeyCodes.MOD_LEFT_ALT
-        if (shiftLatched) mods = mods or HidKeyCodes.MOD_LEFT_SHIFT
-        if (metaLatched) mods = mods or HidKeyCodes.MOD_LEFT_GUI
-        return mods
+    LaunchedEffect(client) {
+        touchpadVm.updateClient(client)
     }
 
-    // Physical button hold states
-    var isLeftButtonHeld by remember { mutableStateOf(false) }
-    var isRightButtonHeld by remember { mutableStateOf(false) }
-
-    val manager = remember(client) {
-        if (client == null) null
-        else UhidControlManager(
-            context = context,
-            client = client,
-            onConnected = {
-                isConnected = true
-                isConnecting = false
-            },
-            onError = { err ->
-                isConnected = false
-                isConnecting = false
-                errorMessage = err
-            }
+    val actions = remember(touchpadVm, onBack) {
+        TouchpadActions(
+            onBack = onBack,
+            onDismissError = touchpadVm::dismissError,
+            onSelectTab = touchpadVm::selectTab,
+            onToggleSettings = touchpadVm::toggleSettings,
+            onSensitivityChange = touchpadVm::onSensitivityChange,
+            onToggleQuickIme = touchpadVm::toggleQuickIme,
+            onMove = touchpadVm::onMove,
+            onTap = touchpadVm::onTap,
+            onLongPress = touchpadVm::onLongPress,
+            onScroll = touchpadVm::onScroll,
+            onLeftPressDown = touchpadVm::onLeftPressDown,
+            onLeftPressUp = touchpadVm::onLeftPressUp,
+            onMiddleClick = touchpadVm::onMiddleClick,
+            onRightPressDown = touchpadVm::onRightPressDown,
+            onRightPressUp = touchpadVm::onRightPressUp,
+            onToggleCtrl = touchpadVm::toggleCtrl,
+            onToggleAlt = touchpadVm::toggleAlt,
+            onToggleShift = touchpadVm::toggleShift,
+            onToggleMeta = touchpadVm::toggleMeta,
+            onKeyPress = touchpadVm::sendKey,
+            onShortcut = touchpadVm::sendShortcut,
+            onRawKeyStroke = touchpadVm::sendRawKeyStroke,
+            onImeValueChange = touchpadVm::handleImeValueChange,
         )
     }
 
-    LaunchedEffect(manager) {
-        if (manager != null) {
-            isConnecting = true
-            isConnected = false
-            manager.start()
-        }
-    }
+    TouchpadContent(state = state, actions = actions)
+}
 
-    DisposableEffect(manager) {
-        onDispose {
-            CoroutineScope(Dispatchers.IO).launch {
-                manager?.close()
-            }
-        }
-    }
-
-    fun updateButtonMask(left: Boolean, right: Boolean) {
-        var mask = HidKeyCodes.MOUSE_BTN_NONE
-        if (left) mask = mask or HidKeyCodes.MOUSE_BTN_LEFT
-        if (right) mask = mask or HidKeyCodes.MOUSE_BTN_RIGHT
-        manager?.setMouseButtonState(mask)
-    }
-
-    fun sendKey(hidCode: Int) {
-        val mods = getActiveModifiers()
-        manager?.sendKeyStroke(hidCode, mods)
-        // Reset latches after single stroke
-        if (ctrlLatched) ctrlLatched = false
-        if (altLatched) altLatched = false
-        if (shiftLatched) shiftLatched = false
-        if (metaLatched) metaLatched = false
-    }
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun TouchpadContent(
+    state: TouchpadUiState,
+    actions: TouchpadActions,
+) {
+    val haptics = LocalHapticFeedback.current
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -171,16 +163,16 @@ fun TouchpadScreen(
                                     .clip(CircleShape)
                                     .background(
                                         when {
-                                            isConnected -> Color(0xFF4CAF50)
-                                            isConnecting -> Color(0xFFFF9800)
+                                            state.isConnected -> Color(0xFF4CAF50)
+                                            state.isConnecting -> Color(0xFFFF9800)
                                             else -> MaterialTheme.colorScheme.error
                                         }
                                     )
                             )
                         }
                         Text(
-                            text = if (isConnecting) stringResource(R.string.touchpad_connecting)
-                            else if (isConnected) stringResource(R.string.touchpad_connected)
+                            text = if (state.isConnecting) stringResource(R.string.touchpad_connecting)
+                            else if (state.isConnected) stringResource(R.string.touchpad_connected)
                             else stringResource(R.string.status_disconnected),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -188,16 +180,16 @@ fun TouchpadScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = actions.onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.cd_nav_back))
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showSettings = !showSettings }) {
+                    IconButton(onClick = actions.onToggleSettings) {
                         Icon(
                             imageVector = Icons.Filled.Tune,
                             contentDescription = stringResource(R.string.cd_sensitivity_settings),
-                            tint = if (showSettings) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (state.showSettings) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -209,21 +201,21 @@ fun TouchpadScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Mode Selector Tabs: [ 🖱️ TouchPad ] | [ ⌨️ PC Keyboard ]
+            // Mode Selector Tabs: [ TouchPad ] | [ PC Keyboard ]
             PrimaryTabRow(
-                selectedTabIndex = selectedTab,
+                selectedTabIndex = state.selectedTab,
                 modifier = Modifier.fillMaxWidth(),
                 containerColor = MaterialTheme.colorScheme.surface
             ) {
                 Tab(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
+                    selected = state.selectedTab == 0,
+                    onClick = { actions.onSelectTab(0) },
                     text = { Text(stringResource(R.string.tab_touchpad), fontWeight = FontWeight.Bold) },
                     icon = { Icon(Icons.Filled.Mouse, contentDescription = null) }
                 )
                 Tab(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
+                    selected = state.selectedTab == 1,
+                    onClick = { actions.onSelectTab(1) },
                     text = { Text(stringResource(R.string.tab_keyboard), fontWeight = FontWeight.Bold) },
                     icon = { Icon(Icons.Filled.Keyboard, contentDescription = null) }
                 )
@@ -231,7 +223,7 @@ fun TouchpadScreen(
 
             // Sensitivity Settings Dropdown
             AnimatedVisibility(
-                visible = showSettings,
+                visible = state.showSettings,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
@@ -251,15 +243,15 @@ fun TouchpadScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                String.format("%.1fx", sensitivity),
+                                String.format("%.1fx", state.sensitivity),
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                         Slider(
-                            value = sensitivity,
-                            onValueChange = { sensitivity = it },
+                            value = state.sensitivity,
+                            onValueChange = actions.onSensitivityChange,
                             valueRange = 0.5f..3.0f,
                             steps = 25
                         )
@@ -273,68 +265,51 @@ fun TouchpadScreen(
                     .fillMaxSize()
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
-                if (selectedTab == 0) {
+                if (state.selectedTab == 0) {
                     // TAB 0: Full TouchPad Screen
                     TouchpadTabContent(
-                        sensitivity = sensitivity,
-                        isLeftButtonHeld = isLeftButtonHeld,
-                        isRightButtonHeld = isRightButtonHeld,
-                        showQuickIme = showQuickImeOnTouchpad,
-                        onToggleQuickIme = { showQuickImeOnTouchpad = !showQuickImeOnTouchpad },
-                        onMove = { dx, dy ->
-                            var currentMask = HidKeyCodes.MOUSE_BTN_NONE
-                            if (isLeftButtonHeld) currentMask = currentMask or HidKeyCodes.MOUSE_BTN_LEFT
-                            if (isRightButtonHeld) currentMask = currentMask or HidKeyCodes.MOUSE_BTN_RIGHT
-                            manager?.sendMouseMove(dx, dy, currentMask)
-                        },
+                        sensitivity = state.sensitivity,
+                        isLeftButtonHeld = state.isLeftButtonHeld,
+                        isRightButtonHeld = state.isRightButtonHeld,
+                        showQuickIme = state.showQuickImeOnTouchpad,
+                        onToggleQuickIme = actions.onToggleQuickIme,
+                        onMove = actions.onMove,
                         onTap = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            manager?.clickMouseButton(HidKeyCodes.MOUSE_BTN_LEFT)
+                            actions.onTap()
                         },
                         onLongPress = {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            manager?.clickMouseButton(HidKeyCodes.MOUSE_BTN_RIGHT)
+                            actions.onLongPress()
                         },
-                        onScroll = { wheelDelta, panDelta ->
-                            manager?.sendMouseScroll(wheelDelta, panDelta)
-                        },
-                        onLeftPressDown = {
-                            isLeftButtonHeld = true
-                            updateButtonMask(left = true, right = isRightButtonHeld)
-                        },
-                        onLeftPressUp = {
-                            isLeftButtonHeld = false
-                            updateButtonMask(left = false, right = isRightButtonHeld)
-                        },
+                        onScroll = actions.onScroll,
+                        onLeftPressDown = actions.onLeftPressDown,
+                        onLeftPressUp = actions.onLeftPressUp,
                         onMiddleClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            manager?.clickMouseButton(HidKeyCodes.MOUSE_BTN_MIDDLE)
+                            actions.onMiddleClick()
                         },
-                        onRightPressDown = {
-                            isRightButtonHeld = true
-                            updateButtonMask(left = isLeftButtonHeld, right = true)
-                        },
-                        onRightPressUp = {
-                            isRightButtonHeld = false
-                            updateButtonMask(left = isLeftButtonHeld, right = false)
-                        },
-                        onKeyPress = { sendKey(it) },
-                        manager = manager
+                        onRightPressDown = actions.onRightPressDown,
+                        onRightPressUp = actions.onRightPressUp,
+                        onKeyPress = actions.onKeyPress,
+                        onRawKeyStroke = actions.onRawKeyStroke,
+                        onImeValueChange = actions.onImeValueChange,
                     )
                 } else {
                     // TAB 1: Full PC Keyboard Screen
                     PcKeyboardTabContent(
-                        ctrlLatched = ctrlLatched,
-                        altLatched = altLatched,
-                        shiftLatched = shiftLatched,
-                        metaLatched = metaLatched,
-                        onToggleCtrl = { ctrlLatched = !ctrlLatched },
-                        onToggleAlt = { altLatched = !altLatched },
-                        onToggleShift = { shiftLatched = !shiftLatched },
-                        onToggleMeta = { metaLatched = !metaLatched },
-                        onKeyPress = { sendKey(it) },
-                        onShortcut = { hidKey, mods -> manager?.sendKeyStroke(hidKey, mods) },
-                        manager = manager
+                        ctrlLatched = state.ctrlLatched,
+                        altLatched = state.altLatched,
+                        shiftLatched = state.shiftLatched,
+                        metaLatched = state.metaLatched,
+                        onToggleCtrl = actions.onToggleCtrl,
+                        onToggleAlt = actions.onToggleAlt,
+                        onToggleShift = actions.onToggleShift,
+                        onToggleMeta = actions.onToggleMeta,
+                        onKeyPress = actions.onKeyPress,
+                        onShortcut = actions.onShortcut,
+                        onRawKeyStroke = actions.onRawKeyStroke,
+                        onImeValueChange = actions.onImeValueChange,
                     )
                 }
             }
@@ -342,23 +317,23 @@ fun TouchpadScreen(
     }
 
     // Error Dialog
-    if (errorMessage != null) {
+    state.errorMessage?.let { errorMsg ->
         AlertDialog(
-            onDismissRequest = { errorMessage = null },
+            onDismissRequest = actions.onDismissError,
             icon = { Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
             title = { Text(stringResource(R.string.touchpad_error_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(R.string.touchpad_error_desc))
                     Text(
-                        text = stringResource(R.string.touchpad_error_details, errorMessage ?: ""),
+                        text = stringResource(R.string.touchpad_error_details, errorMsg),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { errorMessage = null }) {
+                TextButton(onClick = actions.onDismissError) {
                     Text(stringResource(R.string.btn_ok))
                 }
             }
@@ -386,7 +361,8 @@ private fun TouchpadTabContent(
     onRightPressDown: () -> Unit,
     onRightPressUp: () -> Unit,
     onKeyPress: (Int) -> Unit,
-    manager: UhidControlManager?
+    onRawKeyStroke: (Int) -> Unit,
+    onImeValueChange: (TextFieldValue, String) -> TextFieldValue,
 ) {
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -532,8 +508,9 @@ private fun TouchpadTabContent(
             exit = fadeOut() + shrinkVertically()
         ) {
             RealTimeImeInterceptor(
-                manager = manager,
                 autoFocus = true,
+                onRawKeyStroke = onRawKeyStroke,
+                onImeValueChange = onImeValueChange,
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -555,7 +532,8 @@ private fun PcKeyboardTabContent(
     onToggleMeta: () -> Unit,
     onKeyPress: (Int) -> Unit,
     onShortcut: (Int, Int) -> Unit,
-    manager: UhidControlManager?
+    onRawKeyStroke: (Int) -> Unit,
+    onImeValueChange: (TextFieldValue, String) -> TextFieldValue,
 ) {
     val scrollState = rememberScrollState()
 
@@ -567,8 +545,9 @@ private fun PcKeyboardTabContent(
     ) {
         // Real-Time Soft Keyboard Input Box
         RealTimeImeInterceptor(
-            manager = manager,
             autoFocus = false,
+            onRawKeyStroke = onRawKeyStroke,
+            onImeValueChange = onImeValueChange,
             modifier = Modifier.fillMaxWidth()
         )
 
@@ -733,8 +712,9 @@ private fun PcKeyboardTabContent(
  */
 @Composable
 private fun RealTimeImeInterceptor(
-    manager: UhidControlManager?,
     autoFocus: Boolean,
+    onRawKeyStroke: (Int) -> Unit,
+    onImeValueChange: (TextFieldValue, String) -> TextFieldValue,
     modifier: Modifier = Modifier
 ) {
     val anchorText = "  "
@@ -794,9 +774,7 @@ private fun RealTimeImeInterceptor(
                 BasicTextField(
                     value = bufferState,
                     onValueChange = { newBuffer ->
-                        bufferState = manager?.let {
-                            VirtualKeyboardHelper.handleImeValueChange(newBuffer, anchorText, it)
-                        } ?: TextFieldValue(anchorText, selection = TextRange(2))
+                        bufferState = onImeValueChange(newBuffer, anchorText)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
@@ -806,35 +784,35 @@ private fun RealTimeImeInterceptor(
                             if (event.type == KeyEventType.KeyDown) {
                                 when (event.key) {
                                     Key.Enter, Key.NumPadEnter -> {
-                                        manager?.sendKeyStroke(HidKeyCodes.KEY_ENTER)
+                                        onRawKeyStroke(HidKeyCodes.KEY_ENTER)
                                         true
                                     }
                                     Key.Tab -> {
-                                        manager?.sendKeyStroke(HidKeyCodes.KEY_TAB)
+                                        onRawKeyStroke(HidKeyCodes.KEY_TAB)
                                         true
                                     }
                                     Key.Escape -> {
-                                        manager?.sendKeyStroke(HidKeyCodes.KEY_ESC)
+                                        onRawKeyStroke(HidKeyCodes.KEY_ESC)
                                         true
                                     }
                                     Key.DirectionLeft -> {
-                                        manager?.sendKeyStroke(HidKeyCodes.KEY_LEFT)
+                                        onRawKeyStroke(HidKeyCodes.KEY_LEFT)
                                         true
                                     }
                                     Key.DirectionRight -> {
-                                        manager?.sendKeyStroke(HidKeyCodes.KEY_RIGHT)
+                                        onRawKeyStroke(HidKeyCodes.KEY_RIGHT)
                                         true
                                     }
                                     Key.DirectionUp -> {
-                                        manager?.sendKeyStroke(HidKeyCodes.KEY_UP)
+                                        onRawKeyStroke(HidKeyCodes.KEY_UP)
                                         true
                                     }
                                     Key.DirectionDown -> {
-                                        manager?.sendKeyStroke(HidKeyCodes.KEY_DOWN)
+                                        onRawKeyStroke(HidKeyCodes.KEY_DOWN)
                                         true
                                     }
                                     Key.Delete -> {
-                                        manager?.sendKeyStroke(HidKeyCodes.KEY_DELETE)
+                                        onRawKeyStroke(HidKeyCodes.KEY_DELETE)
                                         true
                                     }
                                     else -> false
@@ -904,7 +882,7 @@ private fun Modifier.touchpadGestures(
 
             while (true) {
                 val event = awaitPointerEvent()
-                
+
                 // Zero-allocation loop to count pressed pointers and extract first & second
                 var pressedCount = 0
                 var firstPointer: PointerInputChange? = null
