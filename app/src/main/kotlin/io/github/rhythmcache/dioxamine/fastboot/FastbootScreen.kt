@@ -11,15 +11,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Terminal
-import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -31,43 +27,182 @@ import io.github.rhythmcache.dioxamine.adb.isValidPort
 import io.github.rhythmcache.dioxamine.adb.parseIpAndPort
 import io.github.rhythmcache.dioxamine.core.DeviceTransport
 
-private enum class FastbootTopTab(val labelRes: Int) {
-    ACTIONS(R.string.fastboot_tab_actions),
-    SHELL(R.string.fastboot_tab_shell),
+private val fastbootActionTiles = listOf(
+    FastbootActionTileUi(FastbootSubScreen.Reboot, Icons.Filled.RestartAlt, R.string.fastboot_tile_reboot_title, R.string.fastboot_tile_reboot_desc),
+    FastbootActionTileUi(FastbootSubScreen.FlashImage, Icons.Filled.FileUpload, R.string.fastboot_tile_flash_title, R.string.fastboot_tile_flash_desc),
+    FastbootActionTileUi(FastbootSubScreen.BootImage, Icons.Filled.PlayCircle, R.string.fastboot_tile_boot_title, R.string.fastboot_tile_boot_desc),
+    FastbootActionTileUi(FastbootSubScreen.LockState, Icons.Filled.Lock, R.string.fastboot_tile_lock_title, R.string.fastboot_tile_lock_desc),
+    FastbootActionTileUi(FastbootSubScreen.Variables, Icons.Filled.Info, R.string.fastboot_tile_vars_title, R.string.fastboot_tile_vars_desc),
+)
+
+@Composable
+fun FastbootScreen(vm: FastbootViewModel) {
+    var topTab by remember { mutableStateOf(FastbootTopTab.ACTIONS) }
+    var activeSubScreen by remember { mutableStateOf<FastbootSubScreen>(FastbootSubScreen.TilesList) }
+    var connectorExpanded by remember { mutableStateOf(false) }
+    var showAddTcpDialog by remember { mutableStateOf(false) }
+    var tcpIp by remember { mutableStateOf("") }
+    var tcpPort by remember { mutableStateOf("") }
+
+    BackHandler(enabled = topTab == FastbootTopTab.ACTIONS && activeSubScreen != FastbootSubScreen.TilesList) {
+        activeSubScreen = FastbootSubScreen.TilesList
+    }
+
+    val deviceUis = vm.devices.values.map { device ->
+        val isCurrent = device.id == vm.connectedDeviceId
+        val isConnected = isCurrent && vm.isConnected
+        FastbootDeviceUi(
+            id = device.id,
+            label = device.label,
+            isUsb = device.transport == DeviceTransport.USB,
+            isConnected = isConnected,
+            isCurrent = isCurrent,
+            isTcp = device.transport == DeviceTransport.TCP,
+        )
+    }
+
+    val isIpValid = tcpIp.isEmpty() || isValidIp(tcpIp)
+    val isPortValid = tcpPort.isEmpty() || isValidPort(tcpPort)
+    val isTcpFormValid = isValidIp(tcpIp) && isPortValid
+
+    val state = FastbootScreenUiState(
+        topTab = topTab,
+        isConnected = vm.isConnected,
+        activeSubScreen = activeSubScreen,
+        lastOperationStatus = vm.lastOperationStatus,
+        actionTiles = fastbootActionTiles,
+        connector = FastbootConnectorUiState(
+            devices = deviceUis,
+            expanded = connectorExpanded,
+            showAddTcpDialog = showAddTcpDialog,
+            tcpIp = tcpIp,
+            tcpPort = tcpPort,
+            isIpValid = isIpValid,
+            isPortValid = isPortValid,
+            isTcpFormValid = isTcpFormValid,
+        ),
+        shell = FastbootShellUiState(
+            logs = vm.logs.toList(),
+            isBusy = vm.isBusy,
+        ),
+    )
+
+    val actions = remember(vm) {
+        FastbootScreenActions(
+            onSelectTopTab = { topTab = it },
+            onToggleConnectorExpanded = { connectorExpanded = !connectorExpanded },
+            onOpenAddTcpDialog = {
+                tcpIp = ""
+                tcpPort = ""
+                showAddTcpDialog = true
+            },
+            onDismissAddTcpDialog = { showAddTcpDialog = false },
+            onTcpIpChange = { input ->
+                val (parsedIp, parsedPort) = parseIpAndPort(input)
+                tcpIp = parsedIp
+                if (parsedPort != null) {
+                    tcpPort = parsedPort
+                }
+            },
+            onTcpPortChange = { input ->
+                tcpPort = input.filter { it.isDigit() }
+            },
+            onConfirmAddTcp = {
+                val p = tcpPort.toIntOrNull() ?: 5554
+                vm.connectTcp(tcpIp.trim(), p)
+                showAddTcpDialog = false
+            },
+            onConnectDevice = vm::connect,
+            onDisconnectSession = vm::closeSession,
+            onForgetTcpDevice = vm::forgetTcpDevice,
+            onDismissOperationStatus = vm::clearOperationStatus,
+            onOpenActionTile = { destination ->
+                vm.clearOperationStatus()
+                activeSubScreen = destination
+            },
+            onClearShellLogs = vm::clearLogs,
+        )
+    }
+
+    val onSubScreenBack: () -> Unit = { activeSubScreen = FastbootSubScreen.TilesList }
+
+    FastbootScreenContent(
+        state = state,
+        actions = actions,
+        subScreenSlot = {
+            when (activeSubScreen) {
+                FastbootSubScreen.Reboot -> RebootScreen(vm, onSubScreenBack)
+                FastbootSubScreen.FlashImage -> FlashImageScreen(vm, onSubScreenBack)
+                FastbootSubScreen.BootImage -> BootImageScreen(vm, onSubScreenBack)
+                FastbootSubScreen.LockState -> LockStateScreen(vm, onSubScreenBack)
+                FastbootSubScreen.Variables -> VariablesScreen(vm, onSubScreenBack)
+                FastbootSubScreen.TilesList -> {}
+            }
+        },
+        shellInputSlot = { modifier ->
+            ShellInputBar(vm = vm, modifier = modifier)
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FastbootScreen(vm: FastbootViewModel) {
-    var topTab by remember { mutableStateOf(FastbootTopTab.ACTIONS) }
-
+internal fun FastbootScreenContent(
+    state: FastbootScreenUiState,
+    actions: FastbootScreenActions,
+    subScreenSlot: @Composable () -> Unit,
+    shellInputSlot: @Composable (Modifier) -> Unit,
+) {
     Column(modifier = Modifier.fillMaxSize()) {
-        FastbootDeviceConnectorCard(vm)
+        FastbootDeviceConnectorCardContent(
+            state = state.connector,
+            actions = actions,
+        )
 
-        PrimaryTabRow(selectedTabIndex = topTab.ordinal) {
+        PrimaryTabRow(selectedTabIndex = state.topTab.ordinal) {
             FastbootTopTab.entries.forEach { tab ->
                 Tab(
-                    selected = topTab == tab,
-                    onClick = { topTab = tab },
+                    selected = state.topTab == tab,
+                    onClick = { actions.onSelectTopTab(tab) },
                     text = { Text(stringResource(tab.labelRes)) },
                 )
             }
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            when (topTab) {
-                FastbootTopTab.ACTIONS -> FastbootActionsTab(vm)
-                FastbootTopTab.SHELL -> FastbootShellTab(vm)
+            when (state.topTab) {
+                FastbootTopTab.ACTIONS -> {
+                    if (state.activeSubScreen == FastbootSubScreen.TilesList) {
+                        FastbootActionsListContent(
+                            isConnected = state.isConnected,
+                            lastOperationStatus = state.lastOperationStatus,
+                            tiles = state.actionTiles,
+                            onDismissStatus = actions.onDismissOperationStatus,
+                            onOpenTile = actions.onOpenActionTile,
+                        )
+                    } else {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            subScreenSlot()
+                        }
+                    }
+                }
+                FastbootTopTab.SHELL -> {
+                    FastbootShellContent(
+                        state = state.shell,
+                        onClearLogs = actions.onClearShellLogs,
+                        shellInputSlot = shellInputSlot,
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun FastbootDeviceConnectorCard(vm: FastbootViewModel) {
-    var expanded by remember { mutableStateOf(false) }
-    var showAddTcpDialog by remember { mutableStateOf(false) }
-
+private fun FastbootDeviceConnectorCardContent(
+    state: FastbootConnectorUiState,
+    actions: FastbootScreenActions,
+) {
     Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
             Row(
@@ -75,11 +210,11 @@ private fun FastbootDeviceConnectorCard(vm: FastbootViewModel) {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (vm.devices.isEmpty()) {
+                if (state.devices.isEmpty()) {
                     Row(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { expanded = !expanded },
+                            .clickable(onClick = actions.onToggleConnectorExpanded),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -103,13 +238,12 @@ private fun FastbootDeviceConnectorCard(vm: FastbootViewModel) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        vm.devices.values.forEach { device ->
-                            val isSelected = device.id == vm.connectedDeviceId && vm.isConnected
+                        state.devices.forEach { device ->
                             FilterChip(
-                                selected = isSelected,
+                                selected = device.isConnected,
                                 onClick = {
-                                    if (!isSelected) {
-                                        vm.connect(device.id)
+                                    if (!device.isConnected) {
+                                        actions.onConnectDevice(device.id)
                                     }
                                 },
                                 label = {
@@ -120,7 +254,7 @@ private fun FastbootDeviceConnectorCard(vm: FastbootViewModel) {
                                 },
                                 leadingIcon = {
                                     Icon(
-                                        if (device.transport == DeviceTransport.USB) Icons.Filled.Usb else Icons.Filled.Wifi,
+                                        if (device.isUsb) Icons.Filled.Usb else Icons.Filled.Wifi,
                                         contentDescription = null,
                                         modifier = Modifier.size(14.dp)
                                     )
@@ -131,36 +265,41 @@ private fun FastbootDeviceConnectorCard(vm: FastbootViewModel) {
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { showAddTcpDialog = true }) {
+                    IconButton(onClick = actions.onOpenAddTcpDialog) {
                         Icon(
                             Icons.Filled.Add,
                             contentDescription = stringResource(R.string.cd_add_device)
                         )
                     }
-                    IconButton(onClick = { expanded = !expanded }) {
+                    IconButton(onClick = actions.onToggleConnectorExpanded) {
                         Icon(
-                            if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            if (state.expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                             contentDescription = stringResource(R.string.cd_expand_collapse)
                         )
                     }
                 }
             }
 
-            AnimatedVisibility(visible = expanded) {
+            AnimatedVisibility(visible = state.expanded) {
                 Column {
                     Spacer(Modifier.height(8.dp))
                     HorizontalDivider()
                     Spacer(Modifier.height(8.dp))
 
-                    if (vm.devices.isEmpty()) {
+                    if (state.devices.isEmpty()) {
                         Text(
                             stringResource(R.string.fastboot_no_device_warning),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        vm.devices.values.forEach { device ->
-                            FastbootDeviceRow(device, vm)
+                        state.devices.forEach { device ->
+                            FastbootDeviceRowContent(
+                                device = device,
+                                onConnect = { actions.onConnectDevice(device.id) },
+                                onDisconnect = actions.onDisconnectSession,
+                                onForgetTcp = { actions.onForgetTcpDevice(device.id) },
+                            )
                             Spacer(Modifier.height(4.dp))
                         }
                     }
@@ -169,28 +308,15 @@ private fun FastbootDeviceConnectorCard(vm: FastbootViewModel) {
         }
     }
 
-    if (showAddTcpDialog) {
-        var ip by remember { mutableStateOf("") }
-        var port by remember { mutableStateOf("") }
-
-        val isIpValid = ip.isEmpty() || isValidIp(ip)
-        val isPortValid = port.isEmpty() || isValidPort(port)
-        val isFormValid = isValidIp(ip) && isPortValid
-
+    if (state.showAddTcpDialog) {
         AlertDialog(
-            onDismissRequest = { showAddTcpDialog = false },
+            onDismissRequest = actions.onDismissAddTcpDialog,
             title = { Text(stringResource(R.string.dialog_add_tcp_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = ip,
-                        onValueChange = { input ->
-                            val (parsedIp, parsedPort) = parseIpAndPort(input)
-                            ip = parsedIp
-                            if (parsedPort != null) {
-                                port = parsedPort
-                            }
-                        },
+                        value = state.tcpIp,
+                        onValueChange = actions.onTcpIpChange,
                         label = { Text(stringResource(R.string.label_ip_address)) },
                         placeholder = {
                             Text(
@@ -199,23 +325,21 @@ private fun FastbootDeviceConnectorCard(vm: FastbootViewModel) {
                             )
                         },
                         singleLine = true,
-                        isError = !isIpValid,
-                        supportingText = if (!isIpValid) {
+                        isError = !state.isIpValid,
+                        supportingText = if (!state.isIpValid) {
                             { Text(stringResource(R.string.err_invalid_ip_format), color = MaterialTheme.colorScheme.error) }
                         } else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
-                        value = port,
-                        onValueChange = { input ->
-                            port = input.filter { it.isDigit() }
-                        },
+                        value = state.tcpPort,
+                        onValueChange = actions.onTcpPortChange,
                         label = { Text(stringResource(R.string.label_port)) },
                         placeholder = { Text("5554") },
                         singleLine = true,
-                        isError = !isPortValid,
-                        supportingText = if (!isPortValid) {
+                        isError = !state.isPortValid,
+                        supportingText = if (!state.isPortValid) {
                             { Text(stringResource(R.string.err_invalid_port_range), color = MaterialTheme.colorScheme.error) }
                         } else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -225,18 +349,14 @@ private fun FastbootDeviceConnectorCard(vm: FastbootViewModel) {
             },
             confirmButton = {
                 Button(
-                    onClick = {
-                        val p = port.toIntOrNull() ?: 5554
-                        vm.connectTcp(ip.trim(), p)
-                        showAddTcpDialog = false
-                    },
-                    enabled = isFormValid
+                    onClick = actions.onConfirmAddTcp,
+                    enabled = state.isTcpFormValid
                 ) {
                     Text(stringResource(R.string.btn_connect))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddTcpDialog = false }) {
+                TextButton(onClick = actions.onDismissAddTcpDialog) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             }
@@ -245,10 +365,12 @@ private fun FastbootDeviceConnectorCard(vm: FastbootViewModel) {
 }
 
 @Composable
-private fun FastbootDeviceRow(device: FastbootDevice, vm: FastbootViewModel) {
-    val isCurrent = device.id == vm.connectedDeviceId
-    val isConnected = isCurrent && vm.isConnected
-
+private fun FastbootDeviceRowContent(
+    device: FastbootDeviceUi,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onForgetTcp: () -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -256,26 +378,26 @@ private fun FastbootDeviceRow(device: FastbootDevice, vm: FastbootViewModel) {
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
             Icon(
-                if (device.transport == DeviceTransport.USB) Icons.Filled.Usb else Icons.Filled.Wifi,
+                if (device.isUsb) Icons.Filled.Usb else Icons.Filled.Wifi,
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
-                tint = if (isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                tint = if (device.isConnected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.width(8.dp))
             Column {
                 Text(
                     device.label,
                     style = MaterialTheme.typography.bodySmall,
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
+                    fontWeight = if (device.isCurrent) FontWeight.SemiBold else FontWeight.Normal
                 )
                 Text(
-                    text = if (isConnected) {
+                    text = if (device.isConnected) {
                         stringResource(R.string.fastboot_connected)
                     } else {
                         stringResource(R.string.fastboot_detected_not_connected)
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (isConnected) {
+                    color = if (device.isConnected) {
                         MaterialTheme.colorScheme.primary
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -285,17 +407,17 @@ private fun FastbootDeviceRow(device: FastbootDevice, vm: FastbootViewModel) {
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (isConnected) {
-                TextButton(onClick = { vm.closeSession() }) {
+            if (device.isConnected) {
+                TextButton(onClick = onDisconnect) {
                     Text(stringResource(R.string.fastboot_disconnect))
                 }
             } else {
-                TextButton(onClick = { vm.connect(device.id) }) {
+                TextButton(onClick = onConnect) {
                     Text(stringResource(R.string.btn_connect))
                 }
             }
-            if (device.transport == DeviceTransport.TCP) {
-                IconButton(onClick = { vm.forgetTcpDevice(device.id) }) {
+            if (device.isTcp) {
+                IconButton(onClick = onForgetTcp) {
                     Icon(
                         Icons.Filled.Close,
                         contentDescription = stringResource(R.string.cd_remove),
@@ -308,86 +430,54 @@ private fun FastbootDeviceRow(device: FastbootDevice, vm: FastbootViewModel) {
     }
 }
 
-private data class ActionTileSpec(
-    val icon: ImageVector,
-    val titleRes: Int,
-    val descriptionRes: Int,
-    val destination: FastbootSubScreen,
-)
-
-private val tileSpecs = listOf(
-    ActionTileSpec(Icons.Filled.RestartAlt, R.string.fastboot_tile_reboot_title, R.string.fastboot_tile_reboot_desc, FastbootSubScreen.Reboot),
-    ActionTileSpec(Icons.Filled.FileUpload, R.string.fastboot_tile_flash_title, R.string.fastboot_tile_flash_desc, FastbootSubScreen.FlashImage),
-    ActionTileSpec(Icons.Filled.PlayCircle, R.string.fastboot_tile_boot_title, R.string.fastboot_tile_boot_desc, FastbootSubScreen.BootImage),
-    ActionTileSpec(Icons.Filled.Lock, R.string.fastboot_tile_lock_title, R.string.fastboot_tile_lock_desc, FastbootSubScreen.LockState),
-    ActionTileSpec(Icons.Filled.Info, R.string.fastboot_tile_vars_title, R.string.fastboot_tile_vars_desc, FastbootSubScreen.Variables),
-)
-
 @Composable
-fun FastbootActionsTab(vm: FastbootViewModel) {
-    var activeSubScreen by remember { mutableStateOf<FastbootSubScreen>(FastbootSubScreen.TilesList) }
-    val isConnected = vm.isConnected
-
-    BackHandler(enabled = activeSubScreen != FastbootSubScreen.TilesList) {
-        activeSubScreen = FastbootSubScreen.TilesList
-    }
-
-    when (val screen = activeSubScreen) {
-        FastbootSubScreen.TilesList -> {
-            Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                if (!isConnected) {
-                    Text(
-                        text = stringResource(R.string.fastboot_no_device_warning),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(bottom = 12.dp),
-                    )
-                }
-
-                OperationStatusCard(
-                    status = vm.lastOperationStatus,
-                    onDismiss = { vm.clearOperationStatus() },
-                    modifier = Modifier.padding(bottom = 12.dp),
-                )
-
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(tileSpecs) { spec ->
-                        FastbootActionTile(
-                            icon = spec.icon,
-                            title = stringResource(spec.titleRes),
-                            description = stringResource(spec.descriptionRes),
-                            enabled = isConnected,
-                            onClick = {
-                                vm.clearOperationStatus()
-                                activeSubScreen = spec.destination
-                            },
-                        )
-                    }
-                }
-            }
+private fun FastbootActionsListContent(
+    isConnected: Boolean,
+    lastOperationStatus: OperationStatus,
+    tiles: List<FastbootActionTileUi>,
+    onDismissStatus: () -> Unit,
+    onOpenTile: (FastbootSubScreen) -> Unit,
+) {
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+        if (!isConnected) {
+            Text(
+                text = stringResource(R.string.fastboot_no_device_warning),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(bottom = 12.dp),
+            )
         }
-        else -> {
-            val onBack: () -> Unit = { activeSubScreen = FastbootSubScreen.TilesList }
-            Column(modifier = Modifier.fillMaxSize()) {
-                when (screen) {
-                    FastbootSubScreen.Reboot -> RebootScreen(vm, onBack)
-                    FastbootSubScreen.FlashImage -> FlashImageScreen(vm, onBack)
-                    FastbootSubScreen.BootImage -> BootImageScreen(vm, onBack)
-                    FastbootSubScreen.LockState -> LockStateScreen(vm, onBack)
-                    FastbootSubScreen.Variables -> VariablesScreen(vm, onBack)
-                    FastbootSubScreen.TilesList -> {}
-                }
+
+        OperationStatusCard(
+            status = lastOperationStatus,
+            onDismiss = onDismissStatus,
+            modifier = Modifier.padding(bottom = 12.dp),
+        )
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(tiles, key = { it.titleRes }) { spec ->
+                FastbootActionTile(
+                    icon = spec.icon,
+                    title = stringResource(spec.titleRes),
+                    description = stringResource(spec.descriptionRes),
+                    enabled = isConnected,
+                    onClick = { onOpenTile(spec.destination) },
+                )
             }
         }
     }
 }
 
 @Composable
-fun FastbootShellTab(vm: FastbootViewModel) {
+private fun FastbootShellContent(
+    state: FastbootShellUiState,
+    onClearLogs: () -> Unit,
+    shellInputSlot: @Composable (Modifier) -> Unit,
+) {
     val listState = rememberLazyListState()
 
-    LaunchedEffect(vm.logs.size) {
-        if (vm.logs.isNotEmpty()) listState.animateScrollToItem(vm.logs.size - 1)
+    LaunchedEffect(state.logs.size) {
+        if (state.logs.isNotEmpty()) listState.animateScrollToItem(state.logs.size - 1)
     }
 
     Column(
@@ -404,13 +494,13 @@ fun FastbootShellTab(vm: FastbootViewModel) {
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = { vm.clearLogs() }) {
+            IconButton(onClick = onClearLogs) {
                 Icon(Icons.Filled.DeleteSweep, contentDescription = stringResource(R.string.fastboot_clear_log))
             }
         }
 
         Box(modifier = Modifier.weight(1f)) {
-            if (vm.logs.isEmpty()) {
+            if (state.logs.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
@@ -433,21 +523,18 @@ fun FastbootShellTab(vm: FastbootViewModel) {
                     modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(vm.logs) { entry -> LogLine(entry) }
+                    items(state.logs) { entry -> LogLine(entry) }
                     item { Spacer(modifier = Modifier.height(16.dp)) }
                 }
             }
         }
 
-        if (vm.isBusy) {
+        if (state.isBusy) {
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
         }
 
         Surface(tonalElevation = 3.dp, modifier = Modifier.fillMaxWidth()) {
-            ShellInputBar(
-                vm = vm,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
+            shellInputSlot(Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
         }
     }
 }
