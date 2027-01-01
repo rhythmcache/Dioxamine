@@ -268,7 +268,8 @@ private fun ScrcpyRoute(
         )
     }
 
-    val playerActions = remember(scrcpyVm, screenVm, context, touchpadActions) {
+    val canPaste = config.controlEnabled && config.videoSource != "camera"
+    val playerActions = remember(scrcpyVm, screenVm, context, touchpadActions, canPaste) {
         ScrcpyPlayerActions(
             onEnsureUhidDevices = scrcpyVm::ensureUhidDevices,
             onImeValueChange = scrcpyVm::handleImeValueChange,
@@ -307,7 +308,7 @@ private fun ScrcpyRoute(
             onToggleTorch = scrcpyVm::toggleTorch,
             onToggleFullScreen = { screenVm.setFullScreen(!currentIsFullScreen) },
             onRotateDevice = scrcpyVm::sendRotateDevice,
-            onPasteClipboard = if (config.controlEnabled && config.videoSource != "camera") {
+            onPasteClipboard = if (canPaste) {
                 {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     val clip = cm?.primaryClip
