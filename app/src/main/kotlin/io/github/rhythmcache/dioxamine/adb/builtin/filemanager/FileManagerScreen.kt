@@ -39,6 +39,7 @@ import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import io.github.rhythmcache.dioxamine.core.formatFileSize
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -75,8 +76,11 @@ fun FileManagerScreen(
         onDispose {
             if (client != null) {
                 vm.viewModelScope.launch(Dispatchers.IO) {
-                    runCatching {
+                    try {
                         FileManagerHelpers.shutdownDxlsDaemon(client)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
                     }
                 }
             }
@@ -87,7 +91,7 @@ fun FileManagerScreen(
         if (client == null) return
 
         coroutineScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 val daemonReady = FileManagerHelpers.ensureDxlsDaemon(
                     context = context,
                     client = client,
@@ -95,9 +99,10 @@ fun FileManagerScreen(
                 )
                 dxlsDaemonStarted = daemonReady
                 if (!daemonReady) throw Exception("Failed to connect to dxls socket server @dxls")
-            }.onSuccess {
                 withContext(Dispatchers.Main) { onReady() }
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Exception) {
                 withContext(Dispatchers.Main) {
                     errorMessage = "Failed to start dxls daemon: ${err.message}"
                     isLoading = false
@@ -113,16 +118,17 @@ fun FileManagerScreen(
 
         ensureNativeDaemon {
             coroutineScope.launch(Dispatchers.IO) {
-                runCatching {
-                    FileManagerHelpers.listDirectory(client, targetPath)
-                }.onSuccess { result ->
+                try {
+                    val result = FileManagerHelpers.listDirectory(client, targetPath)
                     withContext(Dispatchers.Main) {
                         currentPath = result.currentPath
                         fileList = result.items
                         isDirectoryWritable = result.isDirectoryWritable
                         isLoading = false
                     }
-                }.onFailure { err ->
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (err: Exception) {
                     withContext(Dispatchers.Main) {
                         errorMessage = err.message ?: "Failed to list directory"
                         isLoading = false
@@ -165,7 +171,7 @@ fun FileManagerScreen(
                     fileList = fileList + pendingItem
                 }
 
-                runCatching {
+                try {
                     FileManagerHelpers.pushFile(
                         context = context,
                         client = client,
@@ -177,12 +183,13 @@ fun FileManagerScreen(
                             }
                         }
                     )
-                }.onSuccess {
                     withContext(Dispatchers.Main) {
                         pendingItem.isUploading = false
                         pendingItem.isPendingUpload = false
                     }
-                }.onFailure { err ->
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (err: Exception) {
                     withContext(Dispatchers.Main) {
                         Toast.makeText(context, context.getString(R.string.file_manager_upload_failed, fileName, err.message ?: ""), Toast.LENGTH_LONG).show()
                         fileList = fileList.filter { it.path != remoteDest }
@@ -214,7 +221,7 @@ fun FileManagerScreen(
                 item.isDownloading = true
             }
 
-            runCatching {
+            try {
                 FileManagerHelpers.pullFile(
                     context = context,
                     client = client,
@@ -226,12 +233,13 @@ fun FileManagerScreen(
                         }
                     }
                 )
-            }.onSuccess {
                 withContext(Dispatchers.Main) {
                     item.isDownloading = false
                     Toast.makeText(context, context.getString(R.string.file_manager_download_success, item.name), Toast.LENGTH_SHORT).show()
                 }
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Exception) {
                 withContext(Dispatchers.Main) {
                     item.isDownloading = false
                     Toast.makeText(context, context.getString(R.string.file_manager_download_failed, err.message ?: ""), Toast.LENGTH_LONG).show()
@@ -442,8 +450,11 @@ fun FileManagerScreen(
                             isOperating = true
                             coroutineScope.launch(Dispatchers.IO) {
                                 val target = if (currentPath == "/") "/$name" else "$currentPath/$name"
-                                runCatching {
+                                try {
                                     FileManagerHelpers.createFolder(client, target)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
                                 }
                                 withContext(Dispatchers.Main) {
                                     isOperating = false
@@ -491,8 +502,11 @@ fun FileManagerScreen(
                         if (newPath.isNotEmpty() && client != null) {
                             isOperating = true
                             coroutineScope.launch(Dispatchers.IO) {
-                                runCatching {
+                                try {
                                     FileManagerHelpers.renameItem(client, item.path, newPath)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
                                 }
                                 withContext(Dispatchers.Main) {
                                     isOperating = false
@@ -530,8 +544,11 @@ fun FileManagerScreen(
                         if (client != null) {
                             isOperating = true
                             coroutineScope.launch(Dispatchers.IO) {
-                                runCatching {
+                                try {
                                     FileManagerHelpers.deleteItem(client, item.path)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
                                 }
                                 withContext(Dispatchers.Main) {
                                     isOperating = false

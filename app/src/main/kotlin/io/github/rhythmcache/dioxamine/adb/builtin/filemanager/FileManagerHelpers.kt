@@ -3,13 +3,36 @@ package io.github.rhythmcache.dioxamine.adb.builtin.filemanager
 import android.content.Context
 import android.net.Uri
 import io.github.rhythmcache.adb.AdbClient
+import io.github.rhythmcache.adb.AdbStream
 import io.github.rhythmcache.dioxamine.core.Constants
 import io.github.rhythmcache.dioxamine.core.shellQuote
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.Closeable
+
+internal interface FileManagerStream : Closeable {
+    suspend fun read(buffer: ByteArray): Int
+    suspend fun write(data: ByteArray)
+}
+
+private class AdbFileManagerStream(private val delegate: AdbStream) : FileManagerStream {
+    override suspend fun read(buffer: ByteArray): Int = delegate.read(buffer)
+    override suspend fun write(data: ByteArray) {
+        delegate.write(data)
+    }
+
+    override fun close() = delegate.close()
+}
 
 internal data class DirectoryListingResult(
     val currentPath: String,
@@ -28,11 +51,40 @@ internal object FileManagerHelpers {
     fun buildDeleteCommand(targetPath: String): String =
         "rm -rf ${shellQuote(targetPath)}"
 
+    private suspend inline fun <T> withStreamCloseOnCancel(
+        stream: Closeable,
+        crossinline block: suspend () -> T
+    ): T {
+        return try {
+            coroutineScope {
+                val closer = launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        runCatching { stream.close() }
+                    }
+                }
+                try {
+                    block()
+                } finally {
+                    closer.cancel()
+                    runCatching { stream.close() }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        }
+    }
+
     suspend fun shutdownDxlsDaemon(client: AdbClient) {
-        val shutdownStream = client.open("localabstract:dxls")
-        val req = JSONObject().put("cmd", "shutdown").toString() + "\n"
-        shutdownStream.write(req.toByteArray(Charsets.UTF_8))
-        shutdownStream.close()
+        val shutdownStream = AdbFileManagerStream(client.open("localabstract:dxls"))
+        withStreamCloseOnCancel(shutdownStream) {
+            val req = JSONObject().put("cmd", "shutdown").toString() + "\n"
+            shutdownStream.write(req.toByteArray(Charsets.UTF_8))
+        }
     }
 
     suspend fun ensureDxlsDaemon(
@@ -40,20 +92,40 @@ internal object FileManagerHelpers {
         client: AdbClient,
         daemonScope: CoroutineScope
     ): Boolean {
+        return ensureDxlsDaemon(
+            openStream = { service -> AdbFileManagerStream(client.open(service)) },
+            pushBinary = { abi ->
+                val assetPath = "dxls/dxls-$abi"
+                context.assets.open(assetPath).use { input ->
+                    client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/dxls", mode = 493) // 493 = octal 0755
+                }
+            },
+            daemonScope = daemonScope
+        )
+    }
+
+    internal suspend fun ensureDxlsDaemon(
+        openStream: suspend (String) -> FileManagerStream,
+        pushBinary: suspend (String) -> Unit,
+        daemonScope: CoroutineScope
+    ): Boolean {
         var daemonReady = false
         try {
-            val pingStream = client.open("localabstract:dxls")
+            val pingStream = openStream("localabstract:dxls")
             pingStream.close()
             daemonReady = true
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
         }
 
         if (!daemonReady) {
-            val abiStream = client.open("shell:getprop ro.product.cpu.abi")
-            val buf = ByteArray(128)
-            val n = abiStream.read(buf)
-            val rawAbi = if (n > 0) String(buf, 0, n, Charsets.UTF_8).trim() else "arm64-v8a"
-            abiStream.close()
+            val abiStream = openStream("shell:getprop ro.product.cpu.abi")
+            val rawAbi = withStreamCloseOnCancel(abiStream) {
+                val buf = ByteArray(128)
+                val n = abiStream.read(buf)
+                if (n > 0) String(buf, 0, n, Charsets.UTF_8).trim() else "arm64-v8a"
+            }
 
             val abi = when {
                 rawAbi.startsWith("arm64") || rawAbi.contains("aarch64") -> "arm64-v8a"
@@ -63,31 +135,34 @@ internal object FileManagerHelpers {
                 else -> "arm64-v8a"
             }
 
-            val assetPath = "dxls/dxls-$abi"
-            context.assets.open(assetPath).use { input ->
-                client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/dxls", mode = 493) // 493 = octal 0755
-            }
+            pushBinary(abi)
 
-            val chmodStream = client.open("shell:chmod 755 ${Constants.DEVICE_TMP_DIR}/dxls")
+            val chmodStream = openStream("shell:chmod 755 ${Constants.DEVICE_TMP_DIR}/dxls")
             chmodStream.close()
 
             daemonScope.launch(Dispatchers.IO) {
-                runCatching {
-                    val daemonExecStream = client.open("shell:${Constants.DEVICE_TMP_DIR}/dxls")
-                    val readBuf = ByteArray(1024)
-                    while (daemonExecStream.read(readBuf) != -1) {
+                try {
+                    val daemonExecStream = openStream("shell:${Constants.DEVICE_TMP_DIR}/dxls")
+                    withStreamCloseOnCancel(daemonExecStream) {
+                        val readBuf = ByteArray(1024)
+                        while (currentCoroutineContext().isActive && daemonExecStream.read(readBuf) != -1) {
+                        }
                     }
-                    daemonExecStream.close()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                 }
             }
 
             for (i in 1..10) {
                 delay(100)
                 try {
-                    val testStream = client.open("localabstract:dxls")
+                    val testStream = openStream("localabstract:dxls")
                     testStream.close()
                     daemonReady = true
                     break
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                 }
             }
@@ -100,22 +175,34 @@ internal object FileManagerHelpers {
         client: AdbClient,
         targetPath: String
     ): DirectoryListingResult {
+        return listDirectory(
+            openStream = { service -> AdbFileManagerStream(client.open(service)) },
+            targetPath = targetPath
+        )
+    }
+
+    internal suspend fun listDirectory(
+        openStream: suspend (String) -> FileManagerStream,
+        targetPath: String
+    ): DirectoryListingResult {
         val cleanPath = targetPath.trimEnd('/')
         val cmdPath = if (cleanPath.isEmpty()) "/" else cleanPath
 
-        val stream = client.open("localabstract:dxls")
-        val jsonReq = JSONObject().put("cmd", "list").put("path", cmdPath).toString() + "\n"
-        stream.write(jsonReq.toByteArray(Charsets.UTF_8))
+        val stream = openStream("localabstract:dxls")
+        val sb = withStreamCloseOnCancel(stream) {
+            val jsonReq = JSONObject().put("cmd", "list").put("path", cmdPath).toString() + "\n"
+            stream.write(jsonReq.toByteArray(Charsets.UTF_8))
 
-        val buf = ByteArray(16384)
-        val sb = StringBuilder()
-        while (true) {
-            val n = stream.read(buf)
-            if (n == -1) break
-            sb.append(String(buf, 0, n, Charsets.UTF_8))
-            if (sb.contains("\"type\":\"done\"")) break
+            val buf = ByteArray(16384)
+            val builder = StringBuilder()
+            while (currentCoroutineContext().isActive) {
+                val n = stream.read(buf)
+                if (n == -1) break
+                builder.append(String(buf, 0, n, Charsets.UTF_8))
+                if (builder.contains("\"type\":\"done\"")) break
+            }
+            builder
         }
-        stream.close()
 
         val rawLines = sb.toString().lines()
         val parsedItems = mutableListOf<RemoteFileItem>()
@@ -126,7 +213,7 @@ internal object FileManagerHelpers {
             val trimmed = line.trim()
             if (trimmed.isEmpty()) continue
 
-            runCatching {
+            try {
                 val json = JSONObject(trimmed)
                 when (json.optString("type")) {
                     "meta" -> {
@@ -180,6 +267,7 @@ internal object FileManagerHelpers {
                         }
                     }
                 }
+            } catch (_: Exception) {
             }
         }
 
