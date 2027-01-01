@@ -37,44 +37,13 @@ import androidx.compose.ui.unit.dp
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.core.AppLogger
-import io.github.rhythmcache.dioxamine.core.Constants
 import io.github.rhythmcache.dioxamine.core.formatFileSize
-import io.github.rhythmcache.dioxamine.core.shellQuote
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-
-data class RemoteFileItem(
-    val name: String,
-    val path: String,
-    val isDirectory: Boolean,
-    val isSymlink: Boolean = false,
-    val isParentDir: Boolean = false,
-    val size: Long = 0L,
-    val permissions: String = "",
-    val mtime: Long = 0L,
-    val symlinkTarget: String? = null,
-    val hasWarnError: Boolean = false,
-    val warnErrorMsg: String? = null,
-    var isPendingUpload: Boolean = false,
-    var isUploading: Boolean = false,
-    var isDownloading: Boolean = false,
-    var uploadProgress: Float = 0f,
-    var downloadProgress: Float = 0f
-)
 
 private enum class ActiveDialog { NONE, PROPERTIES, CREATE_FOLDER, RENAME, DELETE }
-
-internal fun buildCreateFolderCommand(targetPath: String): String =
-    "mkdir -p ${shellQuote(targetPath)}"
-
-internal fun buildRenameCommand(oldPath: String, newPath: String): String =
-    "mv ${shellQuote(oldPath)} ${shellQuote(newPath)}"
-
-internal fun buildDeleteCommand(targetPath: String): String =
-    "rm -rf ${shellQuote(targetPath)}"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,10 +76,7 @@ fun FileManagerScreen(
             if (client != null) {
                 vm.viewModelScope.launch(Dispatchers.IO) {
                     runCatching {
-                        val shutdownStream = client.open("localabstract:dxls")
-                        val req = JSONObject().put("cmd", "shutdown").toString() + "\n"
-                        shutdownStream.write(req.toByteArray(Charsets.UTF_8))
-                        shutdownStream.close()
+                        FileManagerHelpers.shutdownDxlsDaemon(client)
                     }
                 }
             }
@@ -122,58 +88,11 @@ fun FileManagerScreen(
 
         coroutineScope.launch(Dispatchers.IO) {
             runCatching {
-                var daemonReady = false
-                try {
-                    val pingStream = client.open("localabstract:dxls")
-                    pingStream.close()
-                    daemonReady = true
-                } catch (_: Exception) {
-                }
-
-                if (!daemonReady) {
-                    val abiStream = client.open("shell:getprop ro.product.cpu.abi")
-                    val buf = ByteArray(128)
-                    val n = abiStream.read(buf)
-                    val rawAbi = if (n > 0) String(buf, 0, n, Charsets.UTF_8).trim() else "arm64-v8a"
-                    abiStream.close()
-
-                    val abi = when {
-                        rawAbi.startsWith("arm64") || rawAbi.contains("aarch64") -> "arm64-v8a"
-                        rawAbi.startsWith("arm") || rawAbi.contains("v7a") -> "armeabi-v7a"
-                        rawAbi.contains("x86_64") -> "x86_64"
-                        rawAbi.contains("x86") -> "x86"
-                        else -> "arm64-v8a"
-                    }
-
-                    val assetPath = "dxls/dxls-$abi"
-                    context.assets.open(assetPath).use { input ->
-                        client.sync.push(input, "${Constants.DEVICE_TMP_DIR}/dxls", mode = 493) // 493 = octal 0755
-                    }
-
-                    val chmodStream = client.open("shell:chmod 755 ${Constants.DEVICE_TMP_DIR}/dxls")
-                    chmodStream.close()
-
-                    vm.viewModelScope.launch(Dispatchers.IO) {
-                        runCatching {
-                            val daemonExecStream = client.open("shell:${Constants.DEVICE_TMP_DIR}/dxls")
-                            val buf = ByteArray(1024)
-                            while (daemonExecStream.read(buf) != -1) { }
-                            daemonExecStream.close()
-                        }
-                    }
-
-                    for (i in 1..10) {
-                        kotlinx.coroutines.delay(100)
-                        try {
-                            val testStream = client.open("localabstract:dxls")
-                            testStream.close()
-                            daemonReady = true
-                            break
-                        } catch (_: Exception) {
-                        }
-                    }
-                }
-
+                val daemonReady = FileManagerHelpers.ensureDxlsDaemon(
+                    context = context,
+                    client = client,
+                    daemonScope = vm.viewModelScope
+                )
                 dxlsDaemonStarted = daemonReady
                 if (!daemonReady) throw Exception("Failed to connect to dxls socket server @dxls")
             }.onSuccess {
@@ -195,115 +114,12 @@ fun FileManagerScreen(
         ensureNativeDaemon {
             coroutineScope.launch(Dispatchers.IO) {
                 runCatching {
-                    val cleanPath = targetPath.trimEnd('/')
-                    val cmdPath = if (cleanPath.isEmpty()) "/" else cleanPath
-
-                    val stream = client.open("localabstract:dxls")
-                    val jsonReq = JSONObject().put("cmd", "list").put("path", cmdPath).toString() + "\n"
-                    stream.write(jsonReq.toByteArray(Charsets.UTF_8))
-
-                    val buf = ByteArray(16384)
-                    val sb = StringBuilder()
-                    while (true) {
-                        val n = stream.read(buf)
-                        if (n == -1) break
-                        sb.append(String(buf, 0, n, Charsets.UTF_8))
-                        if (sb.contains("\"type\":\"done\"")) break
-                    }
-                    stream.close()
-
-                    val rawLines = sb.toString().lines()
-                    val parsedItems = mutableListOf<RemoteFileItem>()
-                    var isWritable = true
-                    var metaError: String? = null
-
-                    for (line in rawLines) {
-                        val trimmed = line.trim()
-                        if (trimmed.isEmpty()) continue
-
-                        runCatching {
-                            val json = JSONObject(trimmed)
-                            when (json.optString("type")) {
-                                "meta" -> {
-                                    val readable = json.optBoolean("readable", true)
-                                    isWritable = json.optBoolean("writable", true)
-                                    if (!readable) {
-                                        metaError = "Permission Denied: Directory is not readable"
-                                    } else if (!json.isNull("error")) {
-                                        metaError = json.optString("error")
-                                    }
-                                }
-                                "entry" -> {
-                                    val name = json.getString("name")
-                                    val ftype = json.getString("ftype")
-                                    val isDir = ftype == "dir"
-                                    val isSym = ftype == "symlink"
-                                    val targetIsDir = json.optBoolean("target_is_dir", isDir)
-                                    val size = json.optLong("size", 0L)
-                                    val mtime = json.optLong("mtime", 0L)
-                                    val mode = json.optString("mode", "")
-                                    val symlinkTarget = if (!json.isNull("symlink_target")) json.optString("symlink_target") else null
-
-                                    val fullPath = if (cmdPath == "/") "/$name" else "$cmdPath/$name"
-                                    parsedItems.add(
-                                        RemoteFileItem(
-                                            name = name,
-                                            path = fullPath,
-                                            isDirectory = targetIsDir,
-                                            isSymlink = isSym,
-                                            size = size,
-                                            permissions = mode,
-                                            mtime = mtime,
-                                            symlinkTarget = symlinkTarget
-                                        )
-                                    )
-                                }
-                                "warn" -> {
-                                    val name = json.optString("name", "")
-                                    val err = json.optString("error", "Access Error")
-                                    if (name.isNotEmpty()) {
-                                        val fullPath = if (cmdPath == "/") "/$name" else "$cmdPath/$name"
-                                        parsedItems.add(
-                                            RemoteFileItem(
-                                                name = name,
-                                                path = fullPath,
-                                                isDirectory = false,
-                                                hasWarnError = true,
-                                                warnErrorMsg = err
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (metaError != null) {
-                        throw Exception(metaError)
-                    }
-
-                    val sorted = parsedItems.sortedWith(
-                        compareByDescending<RemoteFileItem> { it.isDirectory }.thenBy { it.name.lowercase() }
-                    )
-
-                    val finalList = mutableListOf<RemoteFileItem>()
-                    if (cmdPath != "/") {
-                        val parentPath = if (cmdPath.substringBeforeLast('/').isEmpty()) "/" else cmdPath.substringBeforeLast('/')
-                        finalList.add(
-                            RemoteFileItem(
-                                name = "..",
-                                path = parentPath,
-                                isDirectory = true,
-                                isParentDir = true
-                            )
-                        )
-                    }
-                    finalList.addAll(sorted)
-
+                    FileManagerHelpers.listDirectory(client, targetPath)
+                }.onSuccess { result ->
                     withContext(Dispatchers.Main) {
-                        currentPath = cmdPath
-                        fileList = finalList
-                        isDirectoryWritable = isWritable
+                        currentPath = result.currentPath
+                        fileList = result.items
+                        isDirectoryWritable = result.isDirectoryWritable
                         isLoading = false
                     }
                 }.onFailure { err ->
@@ -350,17 +166,17 @@ fun FileManagerScreen(
                 }
 
                 runCatching {
-                    context.contentResolver.openInputStream(uri)?.use { inputStream ->
-                        client.sync.push(
-                            input = inputStream,
-                            remotePath = remoteDest,
-                            onProgress = { bytesDone ->
-                                if (fileSize > 0) {
-                                    pendingItem.uploadProgress = (bytesDone.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
-                                }
+                    FileManagerHelpers.pushFile(
+                        context = context,
+                        client = client,
+                        uri = uri,
+                        remotePath = remoteDest,
+                        onProgress = { bytesDone ->
+                            if (fileSize > 0) {
+                                pendingItem.uploadProgress = (bytesDone.toFloat() / fileSize.toFloat()).coerceIn(0f, 1f)
                             }
-                        )
-                    }
+                        }
+                    )
                 }.onSuccess {
                     withContext(Dispatchers.Main) {
                         pendingItem.isUploading = false
@@ -399,17 +215,17 @@ fun FileManagerScreen(
             }
 
             runCatching {
-                context.contentResolver.openOutputStream(localUri)?.use { outputStream ->
-                    client.sync.pull(
-                        remotePath = item.path,
-                        output = outputStream,
-                        onProgress = { bytesDone ->
-                            if (item.size > 0) {
-                                item.downloadProgress = (bytesDone.toFloat() / item.size.toFloat()).coerceIn(0f, 1f)
-                            }
+                FileManagerHelpers.pullFile(
+                    context = context,
+                    client = client,
+                    remotePath = item.path,
+                    uri = localUri,
+                    onProgress = { bytesDone ->
+                        if (item.size > 0) {
+                            item.downloadProgress = (bytesDone.toFloat() / item.size.toFloat()).coerceIn(0f, 1f)
                         }
-                    )
-                }
+                    }
+                )
             }.onSuccess {
                 withContext(Dispatchers.Main) {
                     item.isDownloading = false
@@ -627,8 +443,7 @@ fun FileManagerScreen(
                             coroutineScope.launch(Dispatchers.IO) {
                                 val target = if (currentPath == "/") "/$name" else "$currentPath/$name"
                                 runCatching {
-                                    val stream = client.open("shell:${buildCreateFolderCommand(target)}")
-                                    stream.close()
+                                    FileManagerHelpers.createFolder(client, target)
                                 }
                                 withContext(Dispatchers.Main) {
                                     isOperating = false
@@ -677,8 +492,7 @@ fun FileManagerScreen(
                             isOperating = true
                             coroutineScope.launch(Dispatchers.IO) {
                                 runCatching {
-                                    val stream = client.open("shell:${buildRenameCommand(item.path, newPath)}")
-                                    stream.close()
+                                    FileManagerHelpers.renameItem(client, item.path, newPath)
                                 }
                                 withContext(Dispatchers.Main) {
                                     isOperating = false
@@ -717,8 +531,7 @@ fun FileManagerScreen(
                             isOperating = true
                             coroutineScope.launch(Dispatchers.IO) {
                                 runCatching {
-                                    val stream = client.open("shell:${buildDeleteCommand(item.path)}")
-                                    stream.close()
+                                    FileManagerHelpers.deleteItem(client, item.path)
                                 }
                                 withContext(Dispatchers.Main) {
                                     isOperating = false
