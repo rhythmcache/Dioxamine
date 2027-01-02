@@ -115,15 +115,15 @@ fun DioxamineApp(keyDir: File) {
     val pluginOpsVm: io.github.rhythmcache.dioxamine.plugin.PluginOperationsViewModel = viewModel()
 
     val coroutineScope = rememberCoroutineScope()
-    val pluginRepo = remember { io.github.rhythmcache.dioxamine.plugin.PluginRepository(context.applicationContext, coroutineScope) }
-    val permissionStore = remember { io.github.rhythmcache.dioxamine.plugin.PluginPermissionStore(context.applicationContext) }
-    val permissionGate = remember { io.github.rhythmcache.dioxamine.plugin.PluginPermissionGate(store = permissionStore) }
-    val dialogGate = remember { io.github.rhythmcache.dioxamine.plugin.PluginDialogGate() }
-    val safBridge = remember { io.github.rhythmcache.dioxamine.plugin.PluginSafBridge(context.applicationContext) }
+    val pluginRepo = remember { io.github.rhythmcache.dioxamine.plugin.data.PluginRepository(context.applicationContext, coroutineScope) }
+    val permissionStore = remember { io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionStore(context.applicationContext) }
+    val permissionGate = remember { io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionGate(store = permissionStore) }
+    val dialogGate = remember { io.github.rhythmcache.dioxamine.plugin.runner.PluginDialogGate() }
+    val safBridge = remember { io.github.rhythmcache.dioxamine.plugin.runner.PluginSafBridge(context.applicationContext) }
 
-    io.github.rhythmcache.dioxamine.plugin.PluginPermissionDialogHost(permissionGate)
-    io.github.rhythmcache.dioxamine.plugin.PluginDialogHost(dialogGate)
-    io.github.rhythmcache.dioxamine.plugin.PluginSafLauncherHost(safBridge)
+    io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionDialogHost(permissionGate)
+    io.github.rhythmcache.dioxamine.plugin.runner.PluginDialogHost(dialogGate)
+    io.github.rhythmcache.dioxamine.plugin.runner.PluginSafLauncherHost(safBridge)
 
     ListenForUsbDevices(vm)
     ListenForFastbootDevices(fastbootVm)

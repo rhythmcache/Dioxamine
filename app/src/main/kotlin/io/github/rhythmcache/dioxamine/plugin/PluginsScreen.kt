@@ -1,5 +1,12 @@
 package io.github.rhythmcache.dioxamine.plugin
 
+
+import io.github.rhythmcache.dioxamine.plugin.data.PluginRepository
+import io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionGate
+import io.github.rhythmcache.dioxamine.plugin.runner.PluginDialogGate
+import io.github.rhythmcache.dioxamine.plugin.runner.PluginRunnerScreen
+import io.github.rhythmcache.dioxamine.plugin.runner.PluginSafBridge
+import io.github.rhythmcache.dioxamine.plugin.tab.PluginsTab
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel

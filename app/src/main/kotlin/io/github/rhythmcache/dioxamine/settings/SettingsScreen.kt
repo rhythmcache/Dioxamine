@@ -59,11 +59,11 @@ import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import io.github.rhythmcache.dioxamine.core.AppTheme
 import io.github.rhythmcache.dioxamine.core.DioxForegroundService
-import io.github.rhythmcache.dioxamine.plugin.PluginManifest
-import io.github.rhythmcache.dioxamine.plugin.PluginPermissionEntry
-import io.github.rhythmcache.dioxamine.plugin.PluginPermissionStore
-import io.github.rhythmcache.dioxamine.plugin.PluginPermissionTile
-import io.github.rhythmcache.dioxamine.plugin.PluginRepository
+import io.github.rhythmcache.dioxamine.plugin.data.PluginManifest
+import io.github.rhythmcache.dioxamine.plugin.tab.PluginPermissionEntry
+import io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionStore
+import io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionTile
+import io.github.rhythmcache.dioxamine.plugin.data.PluginRepository
 import kotlinx.coroutines.Dispatchers
 
 @Composable
@@ -1062,7 +1062,7 @@ internal fun SettingsContent(
 private fun PluginPermissionsDialog(
     plugins: List<PluginManifest>,
     permissionEntries: Map<String, List<PluginPermissionEntry>>,
-    onPolicyChange: (pluginId: String, permission: io.github.rhythmcache.dioxamine.plugin.PluginPermission, policy: io.github.rhythmcache.dioxamine.plugin.PermissionPolicy) -> Unit,
+    onPolicyChange: (pluginId: String, permission: io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermission, policy: io.github.rhythmcache.dioxamine.plugin.permissions.PermissionPolicy) -> Unit,
     onResetAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1136,7 +1136,7 @@ private fun PluginPermissionsDialog(
 private fun PluginPermissionItemCard(
     plugin: PluginManifest,
     entries: List<PluginPermissionEntry>,
-    onPolicyChange: (io.github.rhythmcache.dioxamine.plugin.PluginPermission, io.github.rhythmcache.dioxamine.plugin.PermissionPolicy) -> Unit,
+    onPolicyChange: (io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermission, io.github.rhythmcache.dioxamine.plugin.permissions.PermissionPolicy) -> Unit,
 ) {
     var expanded by remember(plugin.id) { mutableStateOf(false) }
 

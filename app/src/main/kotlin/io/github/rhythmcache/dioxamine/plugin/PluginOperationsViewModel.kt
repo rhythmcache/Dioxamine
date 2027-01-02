@@ -1,5 +1,14 @@
 package io.github.rhythmcache.dioxamine.plugin
 
+
+import io.github.rhythmcache.dioxamine.plugin.data.PluginIndexItem
+import io.github.rhythmcache.dioxamine.plugin.data.PluginInstallResult
+import io.github.rhythmcache.dioxamine.plugin.data.PluginManifest
+import io.github.rhythmcache.dioxamine.plugin.data.PluginOperationsRepository
+import io.github.rhythmcache.dioxamine.plugin.data.PluginRepository
+import io.github.rhythmcache.dioxamine.plugin.data.PluginUpdateInfo
+import io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionGate
+import io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionStore
 import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
