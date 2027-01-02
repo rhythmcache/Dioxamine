@@ -43,8 +43,9 @@ class SettingsViewModelTest {
         var releaseResult: Result<AppReleaseInfo> = Result.success(
             AppReleaseInfo(
                 tagName = "v1.0",
-                name = "v1.0",
-                body = "",
+                versionName = "1.0",
+                releaseNotes = "",
+                downloadUrl = "https://example.com/app.apk",
                 htmlUrl = "https://example.com",
                 isNewer = false,
             ),
