@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.recordings
 
 import android.content.ActivityNotFoundException
 import android.content.Context

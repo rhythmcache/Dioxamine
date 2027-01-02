@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.config
 
 data class HighSpeedOption(
     val resolution: String,

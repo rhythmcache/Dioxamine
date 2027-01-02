@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.session
 
 import android.media.MediaCodec
 import android.media.MediaFormat
@@ -6,6 +6,7 @@ import android.media.MediaMuxer
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import java.io.File
 import java.nio.ByteBuffer
+import io.github.rhythmcache.dioxamine.scrcpy.recordings.RecordingsManager
 
 class ScrcpyRecorder(private val outputFile: File) {
     private val lock = Any()

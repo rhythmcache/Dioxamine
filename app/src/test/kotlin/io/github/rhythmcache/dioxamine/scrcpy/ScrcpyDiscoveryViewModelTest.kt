@@ -13,6 +13,9 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import io.github.rhythmcache.dioxamine.scrcpy.config.CameraDevice
+import io.github.rhythmcache.dioxamine.scrcpy.config.DiscoveryQueryResult
+import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyApp
 
 class ScrcpyDiscoveryViewModelTest {
 

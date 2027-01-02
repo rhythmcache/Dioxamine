@@ -1,7 +1,7 @@
 package io.github.rhythmcache.dioxamine.core
 
 import android.os.Build
-import io.github.rhythmcache.dioxamine.scrcpy.ScrcpyConfig
+import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyConfig
 import org.json.JSONObject
 
 /**

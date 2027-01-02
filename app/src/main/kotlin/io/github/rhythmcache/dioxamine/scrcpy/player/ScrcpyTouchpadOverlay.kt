@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.player
 
 import android.os.SystemClock
 import androidx.compose.animation.*

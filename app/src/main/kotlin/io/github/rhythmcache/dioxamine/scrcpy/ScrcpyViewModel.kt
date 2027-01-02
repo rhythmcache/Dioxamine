@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyConfig
+import io.github.rhythmcache.dioxamine.scrcpy.session.ScrcpySession
 
 @Immutable
 data class ScrcpySessionUiState(

@@ -1,7 +1,8 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.config
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.rhythmcache.dioxamine.scrcpy.AddCustomDialogType
 
 internal data class ScrcpyCustomOptions(
     val allowCustomValues: Boolean = false,

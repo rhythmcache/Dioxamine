@@ -22,7 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import io.github.rhythmcache.dioxamine.adb.discovery.LocalAdbDetector
 import io.github.rhythmcache.dioxamine.adb.discovery.LocalAdbTarget
-import io.github.rhythmcache.dioxamine.scrcpy.ScrcpyDiscoveryCache
+import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyDiscoveryCache
 import java.io.File
 
 class AdbViewModel(

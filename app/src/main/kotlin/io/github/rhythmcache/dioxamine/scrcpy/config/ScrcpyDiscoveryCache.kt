@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.config
 
 import android.content.Context
 import io.github.rhythmcache.adb.AdbClient

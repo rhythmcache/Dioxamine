@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.player
 
 import android.graphics.Bitmap
 import android.os.Handler
@@ -74,6 +74,10 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
+import io.github.rhythmcache.dioxamine.scrcpy.ControlSide
+import io.github.rhythmcache.dioxamine.scrcpy.recordings.RecordingsManager
+import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyConfig
+import io.github.rhythmcache.dioxamine.scrcpy.ScrcpyPlayerActions
 
 @Composable
 private fun FloatingVerticalNavBar(

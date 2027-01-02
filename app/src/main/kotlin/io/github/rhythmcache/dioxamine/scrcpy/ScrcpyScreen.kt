@@ -34,6 +34,14 @@ import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.core.DeviceConnection
 import kotlinx.coroutines.Dispatchers
+import io.github.rhythmcache.dioxamine.scrcpy.config.AudioSettings
+import io.github.rhythmcache.dioxamine.scrcpy.config.DisplaySettings
+import io.github.rhythmcache.dioxamine.scrcpy.player.ScrcpyAudioOnlyPlayer
+import io.github.rhythmcache.dioxamine.scrcpy.logs.ScrcpyLogViewer
+import io.github.rhythmcache.dioxamine.scrcpy.recordings.ScrcpyRecordingsViewer
+import io.github.rhythmcache.dioxamine.scrcpy.player.ScrcpyTouchpadActions
+import io.github.rhythmcache.dioxamine.scrcpy.player.ScrcpyVideoPlayer
+import io.github.rhythmcache.dioxamine.scrcpy.config.VideoSettings
 
 internal enum class AddCustomDialogType { MAX_SIZE, FPS, BITRATE, AUDIO_BITRATE, DPI }
 internal enum class ControlSide { LEFT, TOP, RIGHT, BOTTOM }

@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.recordings
 
 import android.graphics.Bitmap
 import androidx.compose.runtime.Immutable

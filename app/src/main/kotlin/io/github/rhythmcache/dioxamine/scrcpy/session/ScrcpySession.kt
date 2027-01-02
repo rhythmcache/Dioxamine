@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.session
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -13,6 +13,8 @@ import io.github.rhythmcache.dioxamine.core.AppLogger
 import io.github.rhythmcache.dioxamine.core.Constants
 import kotlinx.coroutines.*
 import java.util.concurrent.CancellationException
+import io.github.rhythmcache.dioxamine.scrcpy.recordings.RecordingsManager
+import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyConfig
 
 class ScrcpySession(
     private val context: Context,

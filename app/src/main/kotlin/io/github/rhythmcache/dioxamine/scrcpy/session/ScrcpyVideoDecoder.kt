@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.session
 
 import android.graphics.SurfaceTexture
 import android.media.MediaCodec

@@ -3,6 +3,8 @@ package io.github.rhythmcache.dioxamine.scrcpy
 import android.view.SurfaceHolder
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.input.TextFieldValue
+import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyConfig
+import io.github.rhythmcache.dioxamine.scrcpy.player.ScrcpyTouchpadActions
 
 internal enum class ScrcpyTab {
     CONFIGURATOR,

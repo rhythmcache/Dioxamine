@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.session
 
 import io.github.rhythmcache.adb.AdbStream
 import io.github.rhythmcache.dioxamine.adb.readExactly

@@ -1,10 +1,11 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.config
 
 import android.content.SharedPreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import io.github.rhythmcache.dioxamine.scrcpy.AddCustomDialogType
 
 class ScrcpyPreferencesStoreTest {
 

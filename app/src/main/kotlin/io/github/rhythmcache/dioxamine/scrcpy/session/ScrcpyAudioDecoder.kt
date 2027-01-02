@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.session
 
 import android.media.AudioAttributes
 import android.media.AudioFormat

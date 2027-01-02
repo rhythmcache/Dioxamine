@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.logs
 
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -59,6 +59,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyConfig
 
 @Composable
 fun ScrcpyLogViewer(

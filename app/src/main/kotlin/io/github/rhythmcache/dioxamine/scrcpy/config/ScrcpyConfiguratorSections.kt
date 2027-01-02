@@ -1,4 +1,4 @@
-package io.github.rhythmcache.dioxamine.scrcpy
+package io.github.rhythmcache.dioxamine.scrcpy.config
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,6 +19,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.rhythmcache.dioxamine.R
+import io.github.rhythmcache.dioxamine.scrcpy.AddCustomDialogType
+import io.github.rhythmcache.dioxamine.scrcpy.DiscoveryState
 
 @Composable
 internal fun VideoSourceSettings(
