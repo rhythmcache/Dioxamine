@@ -150,7 +150,7 @@ class PluginRunnerViewModelTest {
     }
 
     @Test
-    fun dispose_withMismatchedExpectedBridge_doesNotDisposeActiveBridge() = runBlocking {
+    fun disposeIfCurrent_withStaleHandle_doesNotDisposeActiveBridge() = runBlocking {
         val disp = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         try {
             val handleA = FakeBridgeHandle()
@@ -164,7 +164,7 @@ class PluginRunnerViewModelTest {
                 ioDispatcher = disp,
             )
 
-            vm.ensureBridgeForPlugin(
+            val returnedA = vm.ensureBridgeForPlugin(
                 pluginId = "plug.a",
                 manifest = sampleManifest("plug.a"),
                 appContext = null as Context?,
@@ -176,8 +176,8 @@ class PluginRunnerViewModelTest {
                 dialogGate = PluginDialogGate(),
                 safBridge = PluginSafBridge(FakeContext),
             )
-            // Switching to plug.b disposes plug.a and leaves plug.b active.
-            vm.ensureBridgeForPlugin(
+            // Switching to plug.b disposes plug.a; stale disposeIfCurrent(returnedA) must leave plug.b open.
+            val returnedB = vm.ensureBridgeForPlugin(
                 pluginId = "plug.b",
                 manifest = sampleManifest("plug.b"),
                 appContext = null as Context?,
@@ -189,15 +189,73 @@ class PluginRunnerViewModelTest {
                 dialogGate = PluginDialogGate(),
                 safBridge = PluginSafBridge(FakeContext),
             )
+            vm.disposeIfCurrent(returnedA)
 
+            val latch1 = CountDownLatch(1)
+            disp.executor.execute { latch1.countDown() }
+            latch1.await(2, TimeUnit.SECONDS)
+
+            assertEquals(1, handleA.sessionCloseCount)
+            assertEquals(0, handleB.sessionCloseCount)
+            assertEquals(0, handleB.portCloseCount)
+
+            vm.disposeIfCurrent(returnedB)
+            val latch2 = CountDownLatch(1)
+            disp.executor.execute { latch2.countDown() }
+            latch2.await(2, TimeUnit.SECONDS)
+
+            assertEquals(1, handleB.sessionCloseCount)
+            assertEquals(1, handleB.portCloseCount)
+        } finally {
+            disp.close()
+        }
+    }
+
+    @Test
+    fun disposeIfCurrent_nullToRealManifest_doesNotDisposeNewBridge() = runBlocking {
+        val disp = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val handleA = FakeBridgeHandle()
+            val vm = PluginRunnerViewModel(
+                bridgeFactory = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> handleA },
+                mainDispatcher = disp,
+                ioDispatcher = disp,
+            )
+
+            val nullHandle = vm.ensureBridgeForPlugin(
+                pluginId = "plug.a",
+                manifest = null,
+                appContext = null as Context?,
+                getActiveClient = { null },
+                getActiveDevice = { null },
+                getActiveFastbootClient = { null },
+                getActiveFastbootDevice = { null },
+                permissionGate = PluginPermissionGate(),
+                dialogGate = PluginDialogGate(),
+                safBridge = PluginSafBridge(FakeContext),
+            )
+            val realHandle = vm.ensureBridgeForPlugin(
+                pluginId = "plug.a",
+                manifest = sampleManifest("plug.a"),
+                appContext = null as Context?,
+                getActiveClient = { null },
+                getActiveDevice = { null },
+                getActiveFastbootClient = { null },
+                getActiveFastbootDevice = { null },
+                permissionGate = PluginPermissionGate(),
+                dialogGate = PluginDialogGate(),
+                safBridge = PluginSafBridge(FakeContext),
+            )
+
+            vm.disposeIfCurrent(nullHandle)
             val latch = CountDownLatch(1)
             disp.executor.execute { latch.countDown() }
             latch.await(2, TimeUnit.SECONDS)
 
-            assertEquals(1, handleA.sessionCloseCount)
-            assertEquals(0, handleB.sessionCloseCount)
+            assertEquals(0, handleA.sessionCloseCount)
+            assertEquals(0, handleA.portCloseCount)
 
-            vm.dispose()
+            vm.disposeIfCurrent(realHandle)
         } finally {
             disp.close()
         }

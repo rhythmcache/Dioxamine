@@ -91,7 +91,7 @@ private fun PluginRunnerRoute(
     val currentFastbootVm by rememberUpdatedState(fastbootVm)
     val currentOnBack by rememberUpdatedState(onBack)
 
-    val bridge = remember(manifest?.id, runnerVm, permissionGate, dialogGate, safBridge) {
+    val bridgeHandle = remember(manifest?.id, runnerVm, permissionGate, dialogGate, safBridge) {
         runnerVm.ensureBridgeForPlugin(
             pluginId = pluginId,
             manifest = manifest,
@@ -107,6 +107,7 @@ private fun PluginRunnerRoute(
             safBridge = safBridge,
         )
     }
+    val bridge = bridgeHandle?.rawBridge
 
     val uiState by runnerVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -196,11 +197,9 @@ private fun PluginRunnerRoute(
         }
     }
 
-    DisposableEffect(bridge) {
+    DisposableEffect(bridgeHandle) {
         onDispose {
-            if (bridge != null) {
-                runnerVm.disposeIfCurrent(bridge)
-            }
+            runnerVm.disposeIfCurrent(bridgeHandle)
         }
     }
 

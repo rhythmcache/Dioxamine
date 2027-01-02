@@ -134,7 +134,7 @@ class PluginRunnerViewModel internal constructor(
         permissionGate: PluginPermissionGate,
         dialogGate: PluginDialogGate,
         safBridge: PluginSafBridge,
-    ): DioxaminePluginBridge? {
+    ): PluginRunnerBridgeHandle? {
         if (manifest == null) {
             if (activePluginId != null) {
                 dispose()
@@ -144,7 +144,7 @@ class PluginRunnerViewModel internal constructor(
         }
 
         if (activePluginId == manifest.id && activeBridge != null && !disposed) {
-            return activeBridge?.rawBridge
+            return activeBridge
         }
 
         dispose()
@@ -198,7 +198,7 @@ class PluginRunnerViewModel internal constructor(
             },
         )
         activeBridge = handle
-        return handle.rawBridge
+        return handle
     }
 
     fun handleBackPress(nowMs: Long = System.currentTimeMillis()) {
@@ -233,8 +233,8 @@ class PluginRunnerViewModel internal constructor(
         )
     }
 
-    fun disposeIfCurrent(expectedBridge: DioxaminePluginBridge) {
-        if (expectedBridge !== activeBridge?.rawBridge) return
+    internal fun disposeIfCurrent(expectedHandle: PluginRunnerBridgeHandle?) {
+        if (expectedHandle == null || expectedHandle !== activeBridge) return
         dispose()
     }
 
