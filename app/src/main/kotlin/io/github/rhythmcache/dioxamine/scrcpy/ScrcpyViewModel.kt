@@ -156,6 +156,13 @@ class ScrcpyViewModel internal constructor(
         ioDispatcher = Dispatchers.IO,
     )
 
+    internal constructor(sessionFactory: ScrcpySessionFactory) : this(
+        sessionFactory = sessionFactory,
+        screenshotBridge = DefaultScrcpyScreenshotBridge,
+        scopeOverride = null,
+        ioDispatcher = Dispatchers.IO,
+    )
+
     private val vmScope: CoroutineScope
         get() = scopeOverride ?: viewModelScope
 
