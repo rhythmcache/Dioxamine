@@ -49,110 +49,89 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.dioxamine.BuildConfig
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.core.AppLogger
-import io.github.rhythmcache.dioxamine.core.AppReleaseInfo
 import io.github.rhythmcache.dioxamine.core.AppTheme
 import io.github.rhythmcache.dioxamine.core.DioxForegroundService
-import io.github.rhythmcache.dioxamine.core.DeviceInfoCollector
-import io.github.rhythmcache.dioxamine.core.UpdateChecker
-import io.github.rhythmcache.dioxamine.plugin.PermissionPolicy
 import io.github.rhythmcache.dioxamine.plugin.PluginManifest
-import io.github.rhythmcache.dioxamine.plugin.PluginPermission
+import io.github.rhythmcache.dioxamine.plugin.PluginPermissionEntry
 import io.github.rhythmcache.dioxamine.plugin.PluginPermissionStore
 import io.github.rhythmcache.dioxamine.plugin.PluginPermissionTile
 import io.github.rhythmcache.dioxamine.plugin.PluginRepository
-import kotlinx.coroutines.launch
-import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.Dispatchers
 
 @Composable
-fun SettingsScreen(vm: AdbViewModel) {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
-
-    var themeMode by remember {
-        mutableStateOf(
-            runCatching { AppTheme.valueOf(prefs.getString("theme_mode", "SYSTEM") ?: "SYSTEM") }
-                .getOrDefault(AppTheme.SYSTEM)
+fun SettingsScreen(
+    vm: AdbViewModel,
+    pluginRepo: PluginRepository? = null,
+    permissionStore: PluginPermissionStore? = null,
+) {
+    val screenOwner = rememberViewModelStoreOwner()
+    CompositionLocalProvider(LocalViewModelStoreOwner provides screenOwner) {
+        SettingsRoute(
+            vm = vm,
+            pluginRepo = pluginRepo,
+            permissionStore = permissionStore,
         )
     }
+}
 
-    var useMonet by remember {
-        mutableStateOf(prefs.getBoolean("use_monet", false))
-    }
-
-    var loggingEnabled by remember {
-        mutableStateOf(prefs.getBoolean("app_logging_enabled", true))
-    }
-
-    LaunchedEffect(loggingEnabled) {
-        AppLogger.enabled = loggingEnabled
-    }
-
-    var allowCustomValues by remember {
-        mutableStateOf(prefs.getBoolean("scrcpy_allow_custom_values", false))
-    }
-    var autoRecord by remember {
-        mutableStateOf(prefs.getBoolean("scrcpy_auto_record", false))
+@Composable
+private fun SettingsRoute(
+    vm: AdbViewModel,
+    pluginRepo: PluginRepository?,
+    permissionStore: PluginPermissionStore?,
+) {
+    val context = LocalContext.current
+    val settingsVm: SettingsViewModel = viewModel()
+    val settingsStore = remember(context) { SettingsPreferencesStore.getInstance(context.applicationContext) }
+    val resolvedPermStore = remember(context, permissionStore) {
+        permissionStore ?: PluginPermissionStore(context.applicationContext)
     }
 
-    var themeExpanded by remember { mutableStateOf(false) }
-    var scrcpyExpanded by remember { mutableStateOf(false) }
-    var languageExpanded by remember { mutableStateOf(false) }
-    var keyExpanded by remember { mutableStateOf(false) }
-    var logsExpanded by remember { mutableStateOf(false) }
-    var pluginExpanded by remember { mutableStateOf(false) }
-    var miscExpanded by remember { mutableStateOf(false) }
-    var aboutExpanded by remember { mutableStateOf(false) }
-    var keepAlive by remember {
-        mutableStateOf(prefs.getBoolean("keep_alive_enabled", false))
-    }
-    var detectLocalhost by remember {
-        mutableStateOf(prefs.getBoolean("adb_detect_localhost", true))
-    }
-    var autoConnectLocalhost by remember {
-        mutableStateOf(prefs.getBoolean("adb_autoconnect_localhost", false))
+    remember(settingsVm, settingsStore, pluginRepo, resolvedPermStore) {
+        settingsVm.bind(
+            appContext = context.applicationContext,
+            store = settingsStore,
+            pluginRepo = pluginRepo,
+            permissionStore = resolvedPermStore,
+        )
+        true
     }
 
-    DisposableEffect(Unit) {
-        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
-            if (key == "keep_alive_enabled") {
-                keepAlive = p.getBoolean("keep_alive_enabled", false)
-            } else if (key == "adb_detect_localhost") {
-                detectLocalhost = p.getBoolean("adb_detect_localhost", true)
-            } else if (key == "adb_autoconnect_localhost") {
-                autoConnectLocalhost = p.getBoolean("adb_autoconnect_localhost", false)
+    val uiState by settingsVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+
+    LaunchedEffect(settingsVm) {
+        settingsVm.toastEvents.collect { event ->
+            val (message, duration) = when (event) {
+                is SettingsToast.KeyExported ->
+                    context.getString(R.string.msg_key_exported) to Toast.LENGTH_SHORT
+                is SettingsToast.LogsExported ->
+                    context.getString(R.string.msg_logs_exported) to Toast.LENGTH_SHORT
+                is SettingsToast.LogsCleared ->
+                    context.getString(R.string.msg_logs_cleared) to Toast.LENGTH_SHORT
+                is SettingsToast.ExportFailed ->
+                    context.getString(R.string.msg_export_failed, event.message) to Toast.LENGTH_LONG
+                is SettingsToast.UpdateChecking ->
+                    context.getString(R.string.update_checking) to Toast.LENGTH_SHORT
+                is SettingsToast.UpdateAlreadyLatest ->
+                    context.getString(R.string.update_already_latest) to Toast.LENGTH_SHORT
+                is SettingsToast.UpdateCheckFailed -> {
+                    val errorMsg = event.message ?: "Unknown error"
+                    context.getString(R.string.update_check_failed, errorMsg) to Toast.LENGTH_LONG
+                }
+                is SettingsToast.NotificationPermissionDenied ->
+                    context.getString(R.string.settings_notif_perm_denied_warning) to Toast.LENGTH_LONG
+                is SettingsToast.BatteryOptDenied ->
+                    context.getString(R.string.settings_battery_opt_denied_warning) to Toast.LENGTH_LONG
             }
-        }
-        prefs.registerOnSharedPreferenceChangeListener(listener)
-        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
-    }
-
-    var pluginWebViewDebug by remember {
-        mutableStateOf(prefs.getBoolean("plugin_webview_debug", false))
-    }
-    var showPluginPermissionsDialog by remember { mutableStateOf(false) }
-
-    val scope = rememberCoroutineScope()
-    val permissionStore = remember { PluginPermissionStore(context.applicationContext) }
-    val pluginRepo = remember { PluginRepository(context.applicationContext, scope) }
-    val installedPlugins by pluginRepo.installedPlugins.collectAsState()
-
-    var showRegenDialog by remember { mutableStateOf(false) }
-    var showClearLogsDialog by remember { mutableStateOf(false) }
-    var isCheckingUpdate by remember { mutableStateOf(false) }
-    var updateDialogRelease by remember { mutableStateOf<AppReleaseInfo?>(null) }
-
-    val openUrl = { url: String ->
-        if (url.isNotBlank()) {
-            runCatching {
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                context.startActivity(intent)
-            }.onFailure { e ->
-                AppLogger.e("SettingsScreen", "Failed to open URL $url", e)
-            }
+            Toast.makeText(context, message, duration).show()
         }
     }
 
@@ -160,8 +139,9 @@ fun SettingsScreen(vm: AdbViewModel) {
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-            if (bytes != null) vm.loadCustomKey(bytes)
+            settingsVm.importCustomKey(uri) { bytes ->
+                vm.loadCustomKey(bytes)
+            }
         }
     }
 
@@ -169,17 +149,9 @@ fun SettingsScreen(vm: AdbViewModel) {
         contract = ActivityResultContracts.CreateDocument("*/*")
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                val pemText = vm.getPrivateKeyPem()
-                    ?: throw Exception(context.getString(R.string.err_no_adb_key_file))
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(pemText.toByteArray(Charsets.US_ASCII))
-                }
-            }.onSuccess {
-                Toast.makeText(context, context.getString(R.string.msg_key_exported), Toast.LENGTH_SHORT).show()
-            }.onFailure { e ->
-                Toast.makeText(context, context.getString(R.string.msg_export_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
-            }
+            val pemText = vm.getPrivateKeyPem()
+            val missingMsg = context.getString(R.string.err_no_adb_key_file)
+            settingsVm.exportPrivateKey(uri, pemText, missingMsg)
         }
     }
 
@@ -187,20 +159,7 @@ fun SettingsScreen(vm: AdbViewModel) {
         contract = ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    ZipOutputStream(out).use { zos ->
-                        AppLogger.writePersistedLogsToZip(
-                            zos,
-                            DeviceInfoCollector.collect(includeTargetDevice = false),
-                        )
-                    }
-                }
-            }.onSuccess {
-                Toast.makeText(context, context.getString(R.string.msg_logs_exported), Toast.LENGTH_SHORT).show()
-            }.onFailure { e ->
-                Toast.makeText(context, context.getString(R.string.msg_export_failed, e.message ?: ""), Toast.LENGTH_LONG).show()
-            }
+            settingsVm.exportLogs(uri)
         }
     }
 
@@ -211,7 +170,7 @@ fun SettingsScreen(vm: AdbViewModel) {
             AppLogger.i("SettingsScreen", "Notification permission granted")
         } else {
             AppLogger.w("SettingsScreen", "Notification permission denied")
-            Toast.makeText(context, context.getString(R.string.settings_notif_perm_denied_warning), Toast.LENGTH_LONG).show()
+            settingsVm.notifyToast(SettingsToast.NotificationPermissionDenied)
         }
     }
 
@@ -223,20 +182,18 @@ fun SettingsScreen(vm: AdbViewModel) {
             val isIgnoring = powerManager.isIgnoringBatteryOptimizations(context.packageName)
             AppLogger.i("SettingsScreen", "Battery optimization ignoring: $isIgnoring")
             if (!isIgnoring) {
-                Toast.makeText(context, context.getString(R.string.settings_battery_opt_denied_warning), Toast.LENGTH_LONG).show()
+                settingsVm.notifyToast(SettingsToast.BatteryOptDenied)
             }
         }
     }
 
-    val onToggleKeepAlive = { enable: Boolean ->
+    val onToggleKeepAlive: (Boolean) -> Unit = { enable ->
         if (enable) {
-            // 1. Check and request notification permission (Android 13+)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 if (ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                     notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             }
-            // 2. Check and request battery optimization exemption (Android 6.0+)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 if (powerManager != null && !powerManager.isIgnoringBatteryOptimizations(context.packageName)) {
@@ -250,21 +207,110 @@ fun SettingsScreen(vm: AdbViewModel) {
                     }
                 }
             }
-            keepAlive = true
-            prefs.edit().putBoolean("keep_alive_enabled", true).apply()
+            settingsVm.setKeepAlive(true)
             DioxForegroundService.start(context)
         } else {
-            keepAlive = false
-            prefs.edit().putBoolean("keep_alive_enabled", false).apply()
+            settingsVm.setKeepAlive(false)
             DioxForegroundService.stop(context)
         }
+    }
+
+    val actions = remember(settingsVm, vm, context, filePickerLauncher, exportKeyLauncher, exportLogsLauncher) {
+        SettingsActions(
+            onSetThemeMode = settingsVm::setThemeMode,
+            onSetUseMonet = settingsVm::setUseMonet,
+            onSelectLanguageTag = { tag ->
+                val newLocales = if (tag == null) {
+                    LocaleListCompat.getEmptyLocaleList()
+                } else {
+                    LocaleListCompat.forLanguageTags(tag)
+                }
+                AppCompatDelegate.setApplicationLocales(newLocales)
+            },
+            onImportKeyClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+            onExportKeyClick = { exportKeyLauncher.launch("adbkey") },
+            onShowRegenDialog = settingsVm::showRegenDialog,
+            onConfirmRegenKey = {
+                vm.regenerateKey()
+                settingsVm.showRegenDialog(false)
+            },
+            onSetDetectLocalhost = { checked ->
+                settingsVm.setDetectLocalhost(checked)
+                if (checked) vm.triggerLocalAdbCheck()
+            },
+            onSetAutoConnectLocalhost = { checked ->
+                settingsVm.setAutoConnectLocalhost(checked)
+                if (checked) vm.triggerLocalAdbCheck()
+            },
+            onSetKeepAlive = onToggleKeepAlive,
+            onSetAllowCustomValues = settingsVm::setAllowCustomValues,
+            onSetAutoRecord = settingsVm::setAutoRecord,
+            onSetLoggingEnabled = settingsVm::setLoggingEnabled,
+            onExportLogsClick = {
+                val filename = "dioxamine_logs_${System.currentTimeMillis()}.zip"
+                exportLogsLauncher.launch(filename)
+            },
+            onShowClearLogsDialog = settingsVm::showClearLogsDialog,
+            onConfirmClearLogs = settingsVm::clearLogs,
+            onSetPluginWebViewDebug = settingsVm::setPluginWebViewDebug,
+            onShowPluginPermissionsDialog = settingsVm::showPluginPermissionsDialog,
+            onSetPluginPermissionPolicy = settingsVm::setPluginPermissionPolicy,
+            onResetAllPluginPermissions = settingsVm::resetAllPluginPermissions,
+            onCheckForUpdates = settingsVm::checkForUpdates,
+            onDismissUpdateDialog = settingsVm::dismissUpdateDialog,
+            onOpenUrl = { url ->
+                if (url.isNotBlank()) {
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        context.startActivity(intent)
+                    }.onFailure { e ->
+                        AppLogger.e("SettingsScreen", "Failed to open URL $url", e)
+                    }
+                }
+            },
+        )
     }
 
     val currentAppLocales = AppCompatDelegate.getApplicationLocales()
     val currentTag = if (currentAppLocales.isEmpty) null else currentAppLocales.toLanguageTags()
     val currentSelectedLanguage = supportedLanguages.find { it.languageTag == currentTag } ?: supportedLanguages.first()
-
     val isMonetSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+    SettingsContent(
+        state = uiState,
+        actions = actions,
+        currentTag = currentTag,
+        currentSelectedLanguage = currentSelectedLanguage,
+        isMonetSupported = isMonetSupported,
+    )
+}
+
+@Composable
+internal fun SettingsContent(
+    state: SettingsUiState,
+    actions: SettingsActions,
+    currentTag: String?,
+    currentSelectedLanguage: LanguageOption,
+    isMonetSupported: Boolean,
+) {
+    val themeMode = state.prefs.themeMode
+    val useMonet = state.prefs.useMonet
+    val loggingEnabled = state.prefs.loggingEnabled
+    val allowCustomValues = state.prefs.allowCustomValues
+    val autoRecord = state.prefs.autoRecord
+    val keepAlive = state.prefs.keepAlive
+    val detectLocalhost = state.prefs.detectLocalhost
+    val autoConnectLocalhost = state.prefs.autoConnectLocalhost
+    val pluginWebViewDebug = state.prefs.pluginWebViewDebug
+
+    var themeExpanded by remember { mutableStateOf(false) }
+    var scrcpyExpanded by remember { mutableStateOf(false) }
+    var languageExpanded by remember { mutableStateOf(false) }
+    var keyExpanded by remember { mutableStateOf(false) }
+    var logsExpanded by remember { mutableStateOf(false) }
+    var pluginExpanded by remember { mutableStateOf(false) }
+    var miscExpanded by remember { mutableStateOf(false) }
+    var aboutExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -306,10 +352,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             Switch(
                                 checked = useMonet && isMonetSupported,
                                 enabled = isMonetSupported,
-                                onCheckedChange = { checked ->
-                                    useMonet = checked
-                                    prefs.edit().putBoolean("use_monet", checked).apply()
-                                }
+                                onCheckedChange = actions.onSetUseMonet
                             )
                         }
 
@@ -327,10 +370,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        themeMode = option
-                                        prefs.edit().putString("theme_mode", option.name).apply()
-                                    }
+                                    .clickable { actions.onSetThemeMode(option) }
                                     .padding(vertical = 10.dp, horizontal = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -366,14 +406,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        val newLocales = if (option.languageTag == null) {
-                                            LocaleListCompat.getEmptyLocaleList()
-                                        } else {
-                                            LocaleListCompat.forLanguageTags(option.languageTag)
-                                        }
-                                        AppCompatDelegate.setApplicationLocales(newLocales)
-                                    }
+                                    .clickable { actions.onSelectLanguageTag(option.languageTag) }
                                     .padding(vertical = 10.dp, horizontal = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -398,7 +431,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { openUrl(BuildConfig.TRANSLATION_URL) }
+                                .clickable { actions.onOpenUrl(BuildConfig.TRANSLATION_URL) }
                                 .padding(vertical = 6.dp, horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -450,13 +483,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             }
                             Switch(
                                 checked = detectLocalhost,
-                                onCheckedChange = { checked ->
-                                    detectLocalhost = checked
-                                    prefs.edit().putBoolean("adb_detect_localhost", checked).apply()
-                                    if (checked) {
-                                        vm.triggerLocalAdbCheck()
-                                    }
-                                }
+                                onCheckedChange = actions.onSetDetectLocalhost
                             )
                         }
 
@@ -484,13 +511,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             Switch(
                                 checked = autoConnectLocalhost,
                                 enabled = detectLocalhost,
-                                onCheckedChange = { checked ->
-                                    autoConnectLocalhost = checked
-                                    prefs.edit().putBoolean("adb_autoconnect_localhost", checked).apply()
-                                    if (checked) {
-                                        vm.triggerLocalAdbCheck()
-                                    }
-                                }
+                                onCheckedChange = actions.onSetAutoConnectLocalhost
                             )
                         }
 
@@ -529,7 +550,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                         }
 
                         OutlinedButton(
-                            onClick = { showRegenDialog = true },
+                            onClick = { actions.onShowRegenDialog(true) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
                         ) {
@@ -541,7 +562,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                         Spacer(Modifier.height(8.dp))
 
                         OutlinedButton(
-                            onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                            onClick = actions.onImportKeyClick,
                             modifier = Modifier.fillMaxWidth(),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
                         ) {
@@ -553,7 +574,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                         Spacer(Modifier.height(8.dp))
 
                         OutlinedButton(
-                            onClick = { exportKeyLauncher.launch("adbkey") },
+                            onClick = actions.onExportKeyClick,
                             modifier = Modifier.fillMaxWidth(),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
                         ) {
@@ -602,10 +623,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             }
                             Switch(
                                 checked = allowCustomValues,
-                                onCheckedChange = { checked ->
-                                    allowCustomValues = checked
-                                    prefs.edit().putBoolean("scrcpy_allow_custom_values", checked).apply()
-                                }
+                                onCheckedChange = actions.onSetAllowCustomValues
                             )
                         }
 
@@ -631,10 +649,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             }
                             Switch(
                                 checked = autoRecord,
-                                onCheckedChange = { checked ->
-                                    autoRecord = checked
-                                    prefs.edit().putBoolean("scrcpy_auto_record", checked).apply()
-                                }
+                                onCheckedChange = actions.onSetAutoRecord
                             )
                         }
         }
@@ -669,21 +684,14 @@ fun SettingsScreen(vm: AdbViewModel) {
                             }
                             Switch(
                                 checked = loggingEnabled,
-                                onCheckedChange = { checked ->
-                                    loggingEnabled = checked
-                                    AppLogger.enabled = checked
-                                    prefs.edit().putBoolean("app_logging_enabled", checked).apply()
-                                }
+                                onCheckedChange = actions.onSetLoggingEnabled
                             )
                         }
 
                         Spacer(Modifier.height(12.dp))
 
                         OutlinedButton(
-                            onClick = {
-                                val filename = "dioxamine_logs_${System.currentTimeMillis()}.zip"
-                                exportLogsLauncher.launch(filename)
-                            },
+                            onClick = actions.onExportLogsClick,
                             modifier = Modifier.fillMaxWidth(),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp)
                         ) {
@@ -695,7 +703,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                         Spacer(Modifier.height(8.dp))
 
                         OutlinedButton(
-                            onClick = { showClearLogsDialog = true },
+                            onClick = { actions.onShowClearLogsDialog(true) },
                             modifier = Modifier.fillMaxWidth(),
                             shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.outlinedButtonColors(
@@ -739,10 +747,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             }
                             Switch(
                                 checked = pluginWebViewDebug,
-                                onCheckedChange = { checked ->
-                                    pluginWebViewDebug = checked
-                                    prefs.edit().putBoolean("plugin_webview_debug", checked).apply()
-                                }
+                                onCheckedChange = actions.onSetPluginWebViewDebug
                             )
                         }
 
@@ -759,10 +764,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    scope.launch { pluginRepo.refresh() }
-                                    showPluginPermissionsDialog = true
-                                }
+                                .clickable { actions.onShowPluginPermissionsDialog(true) }
                                 .padding(vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -791,10 +793,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                                 }
                             }
                             Button(
-                                onClick = {
-                                    scope.launch { pluginRepo.refresh() }
-                                    showPluginPermissionsDialog = true
-                                },
+                                onClick = { actions.onShowPluginPermissionsDialog(true) },
                                 shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                 modifier = Modifier.height(36.dp)
@@ -834,9 +833,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             }
                             Switch(
                                 checked = keepAlive,
-                                onCheckedChange = { checked ->
-                                    onToggleKeepAlive(checked)
-                                }
+                                onCheckedChange = actions.onSetKeepAlive
                             )
                         }
         }
@@ -892,7 +889,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = { openUrl(BuildConfig.GITHUB_URL) }) {
+                            IconButton(onClick = { actions.onOpenUrl(BuildConfig.GITHUB_URL) }) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_gh),
                                     contentDescription = stringResource(R.string.cd_github),
@@ -901,7 +898,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                                 )
                             }
                             Spacer(Modifier.width(16.dp))
-                            IconButton(onClick = { openUrl(BuildConfig.TELEGRAM_URL) }) {
+                            IconButton(onClick = { actions.onOpenUrl(BuildConfig.TELEGRAM_URL) }) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_tg),
                                     contentDescription = stringResource(R.string.cd_telegram),
@@ -928,7 +925,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             ),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { openUrl(BuildConfig.DONATE_URL) }
+                            modifier = Modifier.clickable { actions.onOpenUrl(BuildConfig.DONATE_URL) }
                         )
 
                         Spacer(Modifier.height(8.dp))
@@ -940,7 +937,7 @@ fun SettingsScreen(vm: AdbViewModel) {
                             ),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { openUrl(BuildConfig.SOURCE_CODE_URL) }
+                            modifier = Modifier.clickable { actions.onOpenUrl(BuildConfig.SOURCE_CODE_URL) }
                         )
 
                         Spacer(Modifier.height(8.dp))
@@ -952,13 +949,13 @@ fun SettingsScreen(vm: AdbViewModel) {
                             ),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable { openUrl(BuildConfig.DOCUMENTATION_URL) }
+                            modifier = Modifier.clickable { actions.onOpenUrl(BuildConfig.DOCUMENTATION_URL) }
                         )
 
                         Spacer(Modifier.height(8.dp))
 
                         Text(
-                            text = if (isCheckingUpdate) {
+                            text = if (state.isCheckingUpdate) {
                                 stringResource(R.string.settings_about_checking_updates)
                             } else {
                                 stringResource(R.string.settings_about_check_updates)
@@ -967,70 +964,48 @@ fun SettingsScreen(vm: AdbViewModel) {
                                 textDecoration = TextDecoration.Underline
                             ),
                             fontWeight = FontWeight.Bold,
-                            color = if (isCheckingUpdate) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.clickable(enabled = !isCheckingUpdate) {
-                                isCheckingUpdate = true
-                                Toast.makeText(context, context.getString(R.string.update_checking), Toast.LENGTH_SHORT).show()
-                                scope.launch {
-                                    val result = UpdateChecker.fetchLatestRelease()
-                                    isCheckingUpdate = false
-                                    result.onSuccess { release ->
-                                        if (release.isNewer) {
-                                            updateDialogRelease = release
-                                        } else {
-                                            Toast.makeText(context, context.getString(R.string.update_already_latest), Toast.LENGTH_SHORT).show()
-                                        }
-                                    }.onFailure { err ->
-                                        val errorMsg = err.localizedMessage ?: "Unknown error"
-                                        Toast.makeText(context, context.getString(R.string.update_check_failed, errorMsg), Toast.LENGTH_LONG).show()
-                                    }
-                                }
+                            color = if (state.isCheckingUpdate) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.clickable(enabled = !state.isCheckingUpdate) {
+                                actions.onCheckForUpdates()
                             }
                         )
         }
     }
 
-    if (showRegenDialog) {
+    if (state.showRegenDialog) {
         AlertDialog(
-            onDismissRequest = { showRegenDialog = false },
+            onDismissRequest = { actions.onShowRegenDialog(false) },
             title = { Text(stringResource(R.string.dialog_regen_key_title)) },
             text = { Text(stringResource(R.string.dialog_regen_key_msg)) },
             confirmButton = {
-                TextButton(onClick = {
-                    vm.regenerateKey()
-                    showRegenDialog = false
-                }) { Text(stringResource(R.string.btn_regenerate)) }
+                TextButton(onClick = actions.onConfirmRegenKey) { Text(stringResource(R.string.btn_regenerate)) }
             },
             dismissButton = {
-                TextButton(onClick = { showRegenDialog = false }) { Text(stringResource(R.string.btn_cancel)) }
+                TextButton(onClick = { actions.onShowRegenDialog(false) }) { Text(stringResource(R.string.btn_cancel)) }
             }
         )
     }
 
-    if (showClearLogsDialog) {
+    if (state.showClearLogsDialog) {
         AlertDialog(
-            onDismissRequest = { showClearLogsDialog = false },
+            onDismissRequest = { actions.onShowClearLogsDialog(false) },
             title = { Text(stringResource(R.string.dialog_clear_logs_title)) },
             text = { Text(stringResource(R.string.dialog_clear_logs_msg)) },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        AppLogger.clearPersistedLogs()
-                        showClearLogsDialog = false
-                        Toast.makeText(context, context.getString(R.string.msg_logs_cleared), Toast.LENGTH_SHORT).show()
-                    },
+                    onClick = actions.onConfirmClearLogs,
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                 ) { Text(stringResource(R.string.btn_clear)) }
             },
             dismissButton = {
-                TextButton(onClick = { showClearLogsDialog = false }) { Text(stringResource(R.string.btn_cancel)) }
+                TextButton(onClick = { actions.onShowClearLogsDialog(false) }) { Text(stringResource(R.string.btn_cancel)) }
             }
         )
     }
 
-    updateDialogRelease?.let { release ->
+    state.updateDialogRelease?.let { release ->
         AlertDialog(
-            onDismissRequest = { updateDialogRelease = null },
+            onDismissRequest = actions.onDismissUpdateDialog,
             title = { Text(stringResource(R.string.update_dialog_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1054,25 +1029,27 @@ fun SettingsScreen(vm: AdbViewModel) {
             confirmButton = {
                 Button(onClick = {
                     val url = release.downloadUrl
-                    updateDialogRelease = null
-                    openUrl(url)
+                    actions.onDismissUpdateDialog()
+                    actions.onOpenUrl(url)
                 }) {
                     Text(stringResource(R.string.update_btn_download))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { updateDialogRelease = null }) {
+                TextButton(onClick = actions.onDismissUpdateDialog) {
                     Text(stringResource(R.string.btn_cancel))
                 }
             }
         )
     }
 
-    if (showPluginPermissionsDialog) {
+    if (state.showPluginPermissionsDialog) {
         PluginPermissionsDialog(
-            plugins = installedPlugins,
-            permissionStore = permissionStore,
-            onDismiss = { showPluginPermissionsDialog = false }
+            plugins = state.installedPlugins,
+            permissionEntries = state.pluginPermissions,
+            onPolicyChange = actions.onSetPluginPermissionPolicy,
+            onResetAll = actions.onResetAllPluginPermissions,
+            onDismiss = { actions.onShowPluginPermissionsDialog(false) }
         )
     }
 }
@@ -1080,11 +1057,11 @@ fun SettingsScreen(vm: AdbViewModel) {
 @Composable
 private fun PluginPermissionsDialog(
     plugins: List<PluginManifest>,
-    permissionStore: PluginPermissionStore,
+    permissionEntries: Map<String, List<PluginPermissionEntry>>,
+    onPolicyChange: (pluginId: String, permission: io.github.rhythmcache.dioxamine.plugin.PluginPermission, policy: io.github.rhythmcache.dioxamine.plugin.PermissionPolicy) -> Unit,
+    onResetAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var triggerUpdate by remember { mutableStateOf(0) }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -1125,9 +1102,10 @@ private fun PluginPermissionsDialog(
                     plugins.forEach { plugin ->
                         PluginPermissionItemCard(
                             plugin = plugin,
-                            permissionStore = permissionStore,
-                            triggerUpdate = triggerUpdate,
-                            onPolicyChange = { triggerUpdate++ }
+                            entries = permissionEntries[plugin.id].orEmpty(),
+                            onPolicyChange = { perm, newPolicy ->
+                                onPolicyChange(plugin.id, perm, newPolicy)
+                            }
                         )
                     }
                 }
@@ -1138,32 +1116,25 @@ private fun PluginPermissionsDialog(
                 Text(stringResource(R.string.btn_done))
             }
         },
-        dismissButton = {
-            if (plugins.isNotEmpty()) {
-                TextButton(
-                    onClick = {
-                        permissionStore.resetAll()
-                        triggerUpdate++
+            dismissButton = {
+                if (plugins.isNotEmpty()) {
+                    TextButton(
+                        onClick = onResetAll
+                    ) {
+                        Text(stringResource(R.string.btn_reset_all), color = MaterialTheme.colorScheme.error)
                     }
-                ) {
-                    Text(stringResource(R.string.btn_reset_all), color = MaterialTheme.colorScheme.error)
                 }
             }
-        }
     )
 }
 
 @Composable
 private fun PluginPermissionItemCard(
     plugin: PluginManifest,
-    permissionStore: PluginPermissionStore,
-    triggerUpdate: Int,
-    onPolicyChange: () -> Unit
+    entries: List<PluginPermissionEntry>,
+    onPolicyChange: (io.github.rhythmcache.dioxamine.plugin.PluginPermission, io.github.rhythmcache.dioxamine.plugin.PermissionPolicy) -> Unit,
 ) {
     var expanded by remember(plugin.id) { mutableStateOf(false) }
-    val declaredPermissions = remember(plugin.id) {
-        plugin.permissions.allList().mapNotNull { PluginPermission.fromManifestString(it) }
-    }
 
     Card(
         colors = CardDefaults.cardColors(
@@ -1219,32 +1190,27 @@ private fun PluginPermissionItemCard(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (declaredPermissions.isEmpty()) {
+                        if (entries.isEmpty()) {
                             Text(
                                 stringResource(R.string.settings_plugins_no_permissions),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.outline
                             )
                         } else {
-                            declaredPermissions.forEachIndexed { index, perm ->
-                                key(triggerUpdate, plugin.id, perm) {
-                                    val currentPolicy = permissionStore.getPolicy(plugin.id, perm)
-
-                                    PluginPermissionTile(
-                                        permission = perm,
-                                        currentPolicy = currentPolicy,
-                                        onPolicyChange = { newPolicy ->
-                                            permissionStore.setPolicy(plugin.id, perm, newPolicy)
-                                            onPolicyChange()
-                                        }
-                                    )
-
-                                    if (index < declaredPermissions.lastIndex) {
-                                        HorizontalDivider(
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
-                                            modifier = Modifier.padding(vertical = 4.dp)
-                                        )
+                            entries.forEachIndexed { index, entry ->
+                                PluginPermissionTile(
+                                    permission = entry.permission,
+                                    currentPolicy = entry.policy,
+                                    onPolicyChange = { newPolicy ->
+                                        onPolicyChange(entry.permission, newPolicy)
                                     }
+                                )
+
+                                if (index < entries.lastIndex) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                                        modifier = Modifier.padding(vertical = 4.dp)
+                                    )
                                 }
                             }
                         }

@@ -1,7 +1,6 @@
 package io.github.rhythmcache.dioxamine
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
@@ -86,39 +85,15 @@ class MainActivity : AppCompatActivity() {
         installSplashScreen()
         enableEdgeToEdge()
 
-        val prefs = getSharedPreferences("settings", Context.MODE_PRIVATE)
-        if (prefs.getBoolean("keep_alive_enabled", false)) {
+        val settingsStore = io.github.rhythmcache.dioxamine.settings.SettingsPreferencesStore.getInstance(this)
+        if (settingsStore.state.value.keepAlive) {
             DioxForegroundService.start(this)
         }
 
         setContent {
-            val context = LocalContext.current
-            val prefsState = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
-            var currentAppTheme by remember {
-                mutableStateOf(
-                    runCatching { AppTheme.valueOf(prefsState.getString("theme_mode", "SYSTEM") ?: "SYSTEM") }
-                        .getOrDefault(AppTheme.SYSTEM)
-                )
-            }
+            val prefState by settingsStore.state.collectAsState()
 
-            var currentUseMonet by remember {
-                mutableStateOf(prefsState.getBoolean("use_monet", false))
-            }
-
-            DisposableEffect(Unit) {
-                val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-                    if (key == "theme_mode") {
-                        currentAppTheme = runCatching { AppTheme.valueOf(prefs.getString("theme_mode", "SYSTEM") ?: "SYSTEM") }
-                            .getOrDefault(AppTheme.SYSTEM)
-                    } else if (key == "use_monet") {
-                        currentUseMonet = prefs.getBoolean("use_monet", false)
-                    }
-                }
-                prefsState.registerOnSharedPreferenceChangeListener(listener)
-                onDispose { prefsState.unregisterOnSharedPreferenceChangeListener(listener) }
-            }
-
-            DioxamineTheme(appTheme = currentAppTheme, useMonet = currentUseMonet) {
+            DioxamineTheme(appTheme = prefState.themeMode, useMonet = prefState.useMonet) {
                 DioxamineApp(keyDir = filesDir)
             }
         }
@@ -273,7 +248,11 @@ fun DioxamineApp(keyDir: File) {
                     safBridge = safBridge,
                     onPluginActiveChange = { isPluginActive = it }
                 )
-                Tab.SETTINGS -> SettingsScreen(vm)
+                Tab.SETTINGS -> SettingsScreen(
+                    vm = vm,
+                    pluginRepo = pluginRepo,
+                    permissionStore = permissionStore,
+                )
             }
         }
     }
