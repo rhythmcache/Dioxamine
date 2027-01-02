@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.StateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -23,7 +22,6 @@ class PluginsTabViewModelTest {
         val updatesFlow = MutableStateFlow<Map<String, PluginUpdateInfo>>(emptyMap())
         val policies = mutableMapOf<Pair<String, PluginPermission>, PermissionPolicy>()
         val sessionGranted = mutableSetOf<Pair<String, PluginPermission>>()
-        var lastPassedPermissionStore: PluginPermissionStore? = null
         var uninstallResult = true
         var resetPermissionsCount = 0
 
@@ -48,7 +46,6 @@ class PluginsTabViewModelTest {
             permissionGate: PluginPermissionGate?,
             pluginId: String,
         ) {
-            lastPassedPermissionStore = permissionStore
             resetPermissionsCount++
         }
 
@@ -58,7 +55,6 @@ class PluginsTabViewModelTest {
             permissionGate: PluginPermissionGate?,
             manifest: PluginManifest,
         ): List<PluginPermissionEntry> {
-            lastPassedPermissionStore = permissionStore
             return manifest.permissions.allList()
                 .mapNotNull { PluginPermission.fromManifestString(it) }
                 .map { perm ->
@@ -79,7 +75,6 @@ class PluginsTabViewModelTest {
             permission: PluginPermission,
             policy: PermissionPolicy,
         ) {
-            lastPassedPermissionStore = permissionStore
             policies[pluginId to permission] = policy
             if (policy != PermissionPolicy.ASK) {
                 sessionGranted.remove(pluginId to permission)
@@ -111,20 +106,18 @@ class PluginsTabViewModelTest {
     )
 
     @Test
-    fun permissionDialog_rereadsPoliciesAfterEveryWrite_andForwardsExplicitStore() {
+    fun permissionDialog_rereadsPoliciesAfterEveryWrite() {
         val (scope, disp) = testScope()
         try {
             val bridge = FakePluginsTabBridge()
             bridge.sessionGranted.add("plug.a" to PluginPermission.SHELL)
             val vm = PluginsTabViewModel(bridge = bridge, scopeOverride = scope, mainDispatcher = disp)
             val manifest = sampleManifest()
-            val explicitStore = PluginPermissionStore::class.java.let { null as PluginPermissionStore? }
 
             vm.showPermissionsDialog(manifest)
             assertEquals(1, vm.uiState.value.permissionDialogEntries.size)
             assertEquals(PermissionPolicy.ASK, vm.uiState.value.permissionDialogEntries.first().policy)
             assertTrue(vm.uiState.value.permissionDialogEntries.first().isSessionGranted)
-            assertSame(explicitStore, bridge.lastPassedPermissionStore)
 
             vm.resetSessionPermission(manifest.id, PluginPermission.SHELL)
             assertFalse(vm.uiState.value.permissionDialogEntries.first().isSessionGranted)

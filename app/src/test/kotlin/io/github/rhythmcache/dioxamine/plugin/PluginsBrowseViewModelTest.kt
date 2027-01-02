@@ -88,7 +88,7 @@ class PluginsBrowseViewModelTest {
     }
 
     @Test
-    fun browseStateResetsAndJobsCancel_whenViewModelStoreClears() = runBlocking {
+    fun browseStateResets_andJobsCancel_whenScopeIsCancelled() = runBlocking {
         val (scope, disp) = testScope()
         try {
             val bridge = FakeBrowseBridge()
