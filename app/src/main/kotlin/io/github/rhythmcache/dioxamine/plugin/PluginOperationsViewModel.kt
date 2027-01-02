@@ -7,6 +7,7 @@ import io.github.rhythmcache.dioxamine.plugin.data.PluginManifest
 import io.github.rhythmcache.dioxamine.plugin.data.PluginOperationsRepository
 import io.github.rhythmcache.dioxamine.plugin.data.PluginRepository
 import io.github.rhythmcache.dioxamine.plugin.data.PluginUpdateInfo
+import io.github.rhythmcache.dioxamine.plugin.data.downloadAndInstallPlugin
 import io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionGate
 import io.github.rhythmcache.dioxamine.plugin.permissions.PluginPermissionStore
 import android.content.Context
