@@ -6,12 +6,10 @@ import android.view.KeyEvent
 import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
-import io.github.rhythmcache.dioxamine.MainActivity
-import io.github.rhythmcache.dioxamine.core.AppLogger
-import android.widget.Toast
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -22,24 +20,25 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.os.ConfigurationCompat
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.os.ConfigurationCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.webkit.WebViewAssetLoader
+import io.github.rhythmcache.dioxamine.MainActivity
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
+import io.github.rhythmcache.dioxamine.core.AppLogger
 import io.github.rhythmcache.dioxamine.core.LocalDarkTheme
 import io.github.rhythmcache.dioxamine.fastboot.FastbootViewModel
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PluginRunnerScreen(
     pluginId: String,
@@ -51,9 +50,36 @@ fun PluginRunnerScreen(
     safBridge: PluginSafBridge,
     onBack: () -> Unit,
 ) {
+    val runnerOwner = rememberViewModelStoreOwner()
+    CompositionLocalProvider(LocalViewModelStoreOwner provides runnerOwner) {
+        PluginRunnerRoute(
+            pluginId = pluginId,
+            vm = vm,
+            fastbootVm = fastbootVm,
+            repo = repo,
+            permissionGate = permissionGate,
+            dialogGate = dialogGate,
+            safBridge = safBridge,
+            onBack = onBack,
+        )
+    }
+}
+
+@Composable
+private fun PluginRunnerRoute(
+    pluginId: String,
+    vm: AdbViewModel,
+    fastbootVm: FastbootViewModel?,
+    repo: PluginRepository,
+    permissionGate: PluginPermissionGate,
+    dialogGate: PluginDialogGate,
+    safBridge: PluginSafBridge,
+    onBack: () -> Unit,
+) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val installedPlugins by repo.installedPlugins.collectAsState()
+    val runnerVm: PluginRunnerViewModel = viewModel()
+    val installedPlugins by repo.installedPlugins.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     val manifest = remember(installedPlugins, pluginId) { installedPlugins.find { it.id == pluginId } }
 
     val colorScheme = MaterialTheme.colorScheme
@@ -61,26 +87,57 @@ fun PluginRunnerScreen(
     val locales = ConfigurationCompat.getLocales(configuration)
     val localeInfo = remember(locales) { getPluginLocaleInfo(context) }
 
-    if (manifest == null) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = stringResource(R.string.plugin_runner_not_found),
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Spacer(Modifier.height(16.dp))
-            Button(onClick = onBack) {
-                Text(text = stringResource(R.string.cd_nav_back))
-            }
-        }
-        return
+    val currentVm by rememberUpdatedState(vm)
+    val currentFastbootVm by rememberUpdatedState(fastbootVm)
+    val currentOnBack by rememberUpdatedState(onBack)
+
+    val bridge = remember(manifest?.id, runnerVm, permissionGate, dialogGate, safBridge) {
+        runnerVm.ensureBridgeForPlugin(
+            pluginId = pluginId,
+            manifest = manifest,
+            appContext = context.applicationContext,
+            getActiveClient = { currentVm.activeClient() },
+            getActiveDevice = { currentVm.activeDeviceId?.let { currentVm.devices[it] } },
+            getActiveFastbootClient = { currentFastbootVm?.activeClient() },
+            getActiveFastbootDevice = {
+                currentFastbootVm?.connectedDeviceId?.let { id -> currentFastbootVm?.devices?.get(id) }
+            },
+            permissionGate = permissionGate,
+            dialogGate = dialogGate,
+            safBridge = safBridge,
+        )
     }
 
-    val bridgeScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.Main) }
+    val uiState by runnerVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    LaunchedEffect(runnerVm) {
+        runnerVm.jsEvents.collect { script ->
+            webViewRef?.post {
+                webViewRef?.evaluateJavascript(script, null)
+            }
+        }
+    }
+
+    LaunchedEffect(runnerVm) {
+        runnerVm.events.collect { event ->
+            when (event) {
+                is PluginRunnerEvent.ShowToast -> {
+                    Toast.makeText(context, event.resId, Toast.LENGTH_SHORT).show()
+                }
+                is PluginRunnerEvent.WebViewGoBack -> {
+                    if (webViewRef?.canGoBack() == true) {
+                        webViewRef?.goBack()
+                    } else {
+                        currentOnBack()
+                    }
+                }
+                is PluginRunnerEvent.ClosePlugin -> {
+                    currentOnBack()
+                }
+            }
+        }
+    }
 
     LaunchedEffect(colorScheme, isDark, webViewRef) {
         webViewRef?.post {
@@ -94,89 +151,12 @@ fun PluginRunnerScreen(
         }
     }
 
-    var isFullScreen by remember(manifest.id) { mutableStateOf(manifest.fullscreen) }
-    var interceptBackButton by remember(manifest.id) { mutableStateOf(manifest.interceptBackButton) }
-    var interceptVolumeButtons by remember(manifest.id) { mutableStateOf(manifest.interceptVolumeButtons) }
-
-    val declaredPermissions = remember(manifest.permissions) {
-        manifest.permissions.allList().mapNotNull { PluginPermission.fromManifestString(it) }
+    BackHandler(enabled = uiState.manifest != null) {
+        runnerVm.handleBackPress()
     }
 
-    val bridge =
-        remember(manifest.id, bridgeScope) {
-            DioxaminePluginBridge(
-                context = context.applicationContext,
-                pluginId = manifest.id,
-                pluginName = manifest.name,
-                declaredPermissions = declaredPermissions,
-                getActiveClient = { vm.activeClient() },
-                getActiveDevice = { vm.activeDeviceId?.let { vm.devices[it] } },
-                getActiveFastbootClient = { fastbootVm?.activeClient() },
-                getActiveFastbootDevice = {
-                    fastbootVm?.connectedDeviceId?.let { id -> fastbootVm.devices[id] }
-                },
-                permissionGate = permissionGate,
-                dialogGate = dialogGate,
-                safBridge = safBridge,
-                scope = bridgeScope,
-                evaluateJs = { script ->
-                    webViewRef?.post {
-                        webViewRef?.evaluateJavascript(script, null)
-                    }
-                },
-                onFullScreenChanged = { enable ->
-                    isFullScreen = enable
-                },
-                onClosePlugin = onBack,
-                onDefaultBack = {
-                    if (webViewRef?.canGoBack() == true) {
-                        webViewRef?.goBack()
-                    } else {
-                        onBack()
-                    }
-                },
-                initialInterceptBackButton = manifest.interceptBackButton,
-                initialInterceptVolumeButtons = manifest.interceptVolumeButtons,
-                onInterceptBackButtonChanged = { enable ->
-                    interceptBackButton = enable
-                },
-                onInterceptVolumeButtonsChanged = { enable ->
-                    interceptVolumeButtons = enable
-                },
-            )
-        }
-
-    var lastBackPressTime by remember { mutableLongStateOf(0L) }
-    var rapidBackPressCount by remember { mutableIntStateOf(0) }
-
-    BackHandler {
-        if (interceptBackButton) {
-            val now = System.currentTimeMillis()
-            if (now - lastBackPressTime < 2000L) {
-                rapidBackPressCount++
-            } else {
-                rapidBackPressCount = 1
-            }
-            lastBackPressTime = now
-
-            if (rapidBackPressCount >= 3) {
-                Toast.makeText(context, R.string.plugin_force_exit_done, Toast.LENGTH_SHORT).show()
-                onBack()
-            } else {
-                if (rapidBackPressCount == 2) {
-                    Toast.makeText(context, R.string.plugin_force_exit_prompt, Toast.LENGTH_SHORT).show()
-                }
-                bridge.dispatchBackButton()
-            }
-        } else if (webViewRef?.canGoBack() == true) {
-            webViewRef?.goBack()
-        } else {
-            onBack()
-        }
-    }
-
-    DisposableEffect(interceptVolumeButtons, bridge) {
-        if (interceptVolumeButtons) {
+    DisposableEffect(uiState.interceptVolumeButtons, bridge) {
+        if (uiState.interceptVolumeButtons && bridge != null) {
             MainActivity.setKeyEventInterceptor(bridge) { event ->
                 val keyCode = event.keyCode
                 if (keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
@@ -194,7 +174,7 @@ fun PluginRunnerScreen(
                         KeyEvent.ACTION_UP -> "up"
                         else -> "unknown"
                     }
-                    bridge.dispatchVolumeButton(
+                    runnerVm.dispatchVolumeButton(
                         button = button,
                         action = action,
                         keyCode = keyCode,
@@ -205,24 +185,20 @@ fun PluginRunnerScreen(
                     false
                 }
             }
-        } else {
+        } else if (bridge != null) {
             MainActivity.clearKeyEventInterceptor(bridge)
         }
 
         onDispose {
-            MainActivity.clearKeyEventInterceptor(bridge)
+            if (bridge != null) {
+                MainActivity.clearKeyEventInterceptor(bridge)
+            }
         }
     }
 
     DisposableEffect(bridge) {
         onDispose {
-            val cleanupJob = bridgeScope.launch(Dispatchers.IO) {
-                bridge.closeAllPortMappings()
-            }
-            bridge.closeAllSessions()
-            cleanupJob.invokeOnCompletion {
-                bridgeScope.cancel()
-            }
+            runnerVm.dispose()
         }
     }
 
@@ -249,12 +225,70 @@ fun PluginRunnerScreen(
                 .build()
         }
 
+    val webViewDebugEnabled = remember {
+        context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+            .getBoolean("plugin_webview_debug", false)
+    }
+
+    val actions = remember {
+        PluginRunnerActions(
+            onBackClick = { currentOnBack() },
+        )
+    }
+
+    PluginRunnerContent(
+        state = uiState,
+        actions = actions,
+        bridge = bridge,
+        bridgeJsContent = bridgeJsContent,
+        assetLoader = assetLoader,
+        webViewDebugEnabled = webViewDebugEnabled,
+        colorScheme = colorScheme,
+        isDark = isDark,
+        localeInfo = localeInfo,
+        onWebViewCreated = { webViewRef = it },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PluginRunnerContent(
+    state: PluginRunnerUiState,
+    actions: PluginRunnerActions,
+    bridge: DioxaminePluginBridge?,
+    bridgeJsContent: String,
+    assetLoader: WebViewAssetLoader,
+    webViewDebugEnabled: Boolean,
+    colorScheme: ColorScheme,
+    isDark: Boolean,
+    localeInfo: PluginLocaleInfo,
+    onWebViewCreated: (WebView) -> Unit,
+) {
+    val manifest = state.manifest
+    if (manifest == null) {
+        Column(
+            modifier = Modifier.fillMaxSize().padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = stringResource(R.string.plugin_runner_not_found),
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(onClick = actions.onBackClick) {
+                Text(text = stringResource(R.string.cd_nav_back))
+            }
+        }
+        return
+    }
+
     val entryUrl = "https://appassets.androidplatform.net/plugin/${manifest.entry}"
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         topBar = {
-            if (!isFullScreen) {
+            if (!state.isFullScreen) {
                 TopAppBar(
                     title = {
                         Column {
@@ -271,7 +305,7 @@ fun PluginRunnerScreen(
                         }
                     },
                     navigationIcon = {
-                        IconButton(onClick = onBack) {
+                        IconButton(onClick = actions.onBackClick) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = stringResource(R.string.cd_nav_back),
@@ -289,16 +323,12 @@ fun PluginRunnerScreen(
                     .fillMaxSize()
                     .padding(padding),
         ) {
-            val webViewDebugEnabled = remember {
-                context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-                    .getBoolean("plugin_webview_debug", false)
-            }
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     WebView.setWebContentsDebuggingEnabled(webViewDebugEnabled)
                     WebView(ctx).apply {
-                        webViewRef = this
+                        onWebViewCreated(this)
                         @Suppress("DEPRECATION")
                         @SuppressLint("SetJavaScriptEnabled")
                         with(settings) {
@@ -316,7 +346,9 @@ fun PluginRunnerScreen(
                         isFocusableInTouchMode = true
                         setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
 
-                        addJavascriptInterface(bridge, "DioxamineNative")
+                        if (bridge != null) {
+                            addJavascriptInterface(bridge, "DioxamineNative")
+                        }
 
                         webViewClient =
                             object : WebViewClient() {

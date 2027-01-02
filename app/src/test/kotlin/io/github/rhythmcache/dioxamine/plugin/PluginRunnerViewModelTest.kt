@@ -1,0 +1,153 @@
+package io.github.rhythmcache.dioxamine.plugin
+
+import android.content.Context
+import io.github.rhythmcache.dioxamine.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+class PluginRunnerViewModelTest {
+
+    private class FakeBridgeHandle : PluginRunnerBridgeHandle {
+        override val rawBridge: DioxaminePluginBridge? = null
+        var backDispatchCount = 0
+        var portCloseCount = 0
+        var sessionCloseCount = 0
+        val callOrder = mutableListOf<String>()
+
+        override fun dispatchBackButton() {
+            backDispatchCount++
+        }
+
+        override fun dispatchVolumeButton(button: String, action: String, keyCode: Int, repeatCount: Int) {}
+
+        override suspend fun closeAllPortMappings() {
+            portCloseCount++
+            callOrder.add("ports")
+        }
+
+        override fun closeAllSessions() {
+            sessionCloseCount++
+            callOrder.add("sessions")
+        }
+    }
+
+    private fun sampleManifest(
+        id: String,
+        fullscreen: Boolean = false,
+        interceptBack: Boolean = false,
+        interceptVol: Boolean = false,
+    ) = PluginManifest(
+        schemaVersion = 1,
+        id = id,
+        name = "Plugin $id",
+        version = "1.0",
+        versionCode = 1,
+        entry = "index.html",
+        fullscreen = fullscreen,
+        interceptBackButton = interceptBack,
+        interceptVolumeButtons = interceptVol,
+    )
+
+    @Test
+    fun dispose_isIdempotent_andCancelsScopeAfterCleanup() = runBlocking {
+        val disp = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val handle = FakeBridgeHandle()
+            var capturedScope: CoroutineScope? = null
+            var capturedEvalJs: ((String) -> Unit)? = null
+            val vm = PluginRunnerViewModel(
+                bridgeFactory = { _, _, _, _, _, _, _, _, _, _, scope, evaluateJs, _, _, _, _, _ ->
+                    capturedScope = scope
+                    capturedEvalJs = evaluateJs
+                    handle
+                },
+                mainDispatcher = disp,
+                ioDispatcher = disp,
+            )
+
+            vm.ensureBridgeForPlugin(
+                pluginId = "plug.a",
+                manifest = sampleManifest("plug.a", fullscreen = true, interceptBack = true),
+                appContext = null as Context?,
+                getActiveClient = { null },
+                getActiveDevice = { null },
+                getActiveFastbootClient = { null },
+                getActiveFastbootDevice = { null },
+                permissionGate = PluginPermissionGate(),
+                dialogGate = PluginDialogGate(),
+                safBridge = PluginSafBridge(FakeContext),
+            )
+            assertTrue(vm.uiState.value.isFullScreen)
+            assertTrue(vm.uiState.value.interceptBackButton)
+
+            capturedEvalJs?.invoke("window.ping()")
+            assertEquals("window.ping()", vm.jsEvents.first())
+
+            vm.dispose()
+            vm.dispose()
+
+            val latch = CountDownLatch(1)
+            disp.executor.execute { latch.countDown() }
+            latch.await(2, TimeUnit.SECONDS)
+
+            assertEquals(1, handle.portCloseCount)
+            assertEquals(1, handle.sessionCloseCount)
+            assertFalse(capturedScope!!.isActive)
+        } finally {
+            disp.close()
+        }
+    }
+
+    @Test
+    fun handleBackPress_handlesNormalAndTripleTapForceExit() = runBlocking {
+        val disp = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val handle = FakeBridgeHandle()
+            val vm = PluginRunnerViewModel(
+                bridgeFactory = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> handle },
+                mainDispatcher = disp,
+                ioDispatcher = disp,
+            )
+
+            vm.ensureBridgeForPlugin(
+                pluginId = "plug.b",
+                manifest = sampleManifest("plug.b", interceptBack = true),
+                appContext = null as Context?,
+                getActiveClient = { null },
+                getActiveDevice = { null },
+                getActiveFastbootClient = { null },
+                getActiveFastbootDevice = { null },
+                permissionGate = PluginPermissionGate(),
+                dialogGate = PluginDialogGate(),
+                safBridge = PluginSafBridge(FakeContext),
+            )
+
+            vm.handleBackPress(nowMs = 1000L)
+            assertEquals(1, handle.backDispatchCount)
+
+            vm.handleBackPress(nowMs = 1500L)
+            assertEquals(2, handle.backDispatchCount)
+            assertEquals(PluginRunnerEvent.ShowToast(R.string.plugin_force_exit_prompt), vm.events.first())
+
+            vm.handleBackPress(nowMs = 2000L)
+            assertEquals(PluginRunnerEvent.ShowToast(R.string.plugin_force_exit_done), vm.events.first())
+            assertEquals(PluginRunnerEvent.ClosePlugin, vm.events.first())
+
+            vm.dispose()
+        } finally {
+            disp.close()
+        }
+    }
+
+    private object FakeContext : android.content.ContextWrapper(null)
+}
