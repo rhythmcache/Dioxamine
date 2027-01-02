@@ -198,7 +198,9 @@ private fun PluginRunnerRoute(
 
     DisposableEffect(bridge) {
         onDispose {
-            runnerVm.dispose()
+            if (bridge != null) {
+                runnerVm.disposeIfCurrent(bridge)
+            }
         }
     }
 

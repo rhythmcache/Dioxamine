@@ -149,5 +149,59 @@ class PluginRunnerViewModelTest {
         }
     }
 
+    @Test
+    fun dispose_withMismatchedExpectedBridge_doesNotDisposeActiveBridge() = runBlocking {
+        val disp = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val handleA = FakeBridgeHandle()
+            val handleB = FakeBridgeHandle()
+            var count = 0
+            val vm = PluginRunnerViewModel(
+                bridgeFactory = { _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ ->
+                    if (count++ == 0) handleA else handleB
+                },
+                mainDispatcher = disp,
+                ioDispatcher = disp,
+            )
+
+            vm.ensureBridgeForPlugin(
+                pluginId = "plug.a",
+                manifest = sampleManifest("plug.a"),
+                appContext = null as Context?,
+                getActiveClient = { null },
+                getActiveDevice = { null },
+                getActiveFastbootClient = { null },
+                getActiveFastbootDevice = { null },
+                permissionGate = PluginPermissionGate(),
+                dialogGate = PluginDialogGate(),
+                safBridge = PluginSafBridge(FakeContext),
+            )
+            // Switching to plug.b disposes plug.a and leaves plug.b active.
+            vm.ensureBridgeForPlugin(
+                pluginId = "plug.b",
+                manifest = sampleManifest("plug.b"),
+                appContext = null as Context?,
+                getActiveClient = { null },
+                getActiveDevice = { null },
+                getActiveFastbootClient = { null },
+                getActiveFastbootDevice = { null },
+                permissionGate = PluginPermissionGate(),
+                dialogGate = PluginDialogGate(),
+                safBridge = PluginSafBridge(FakeContext),
+            )
+
+            val latch = CountDownLatch(1)
+            disp.executor.execute { latch.countDown() }
+            latch.await(2, TimeUnit.SECONDS)
+
+            assertEquals(1, handleA.sessionCloseCount)
+            assertEquals(0, handleB.sessionCloseCount)
+
+            vm.dispose()
+        } finally {
+            disp.close()
+        }
+    }
+
     private object FakeContext : android.content.ContextWrapper(null)
 }

@@ -233,6 +233,11 @@ class PluginRunnerViewModel internal constructor(
         )
     }
 
+    fun disposeIfCurrent(expectedBridge: DioxaminePluginBridge) {
+        if (expectedBridge !== activeBridge?.rawBridge) return
+        dispose()
+    }
+
     fun dispose() {
         if (disposed) return
         disposed = true
