@@ -176,6 +176,8 @@ class PluginsTabViewModel internal constructor(
     private var boundPermissionStore: PluginPermissionStore? = null
     private var boundAppContext: Context? = null
     private var repoObserversJob: Job? = null
+    private var isInstallingZip = false
+    private val uninstallingPluginIds = mutableSetOf<String>()
 
     fun bind(
         appContext: Context?,
@@ -281,14 +283,21 @@ class PluginsTabViewModel internal constructor(
 
     fun installZipUri(uri: Any) {
         val repo = boundRepo ?: return
+        if (isInstallingZip) return
+        isInstallingZip = true
         vmScope.launch(mainDispatcher) {
-            val result = bridge.installZipUri(repo, uri)
-            emitInstallToast(result)
+            try {
+                val result = bridge.installZipUri(repo, uri)
+                emitInstallToast(result)
+            } finally {
+                isInstallingZip = false
+            }
         }
     }
 
     fun updatePlugin(manifest: PluginManifest, updateInfo: PluginUpdateInfo) {
         val repo = boundRepo ?: return
+        if (manifest.id in _uiState.value.updatingPluginIds) return
         vmScope.launch(mainDispatcher) {
             _uiState.update { it.copy(updatingPluginIds = it.updatingPluginIds + manifest.id) }
             try {
@@ -303,16 +312,21 @@ class PluginsTabViewModel internal constructor(
     fun confirmUninstall(manifest: PluginManifest) {
         val repo = boundRepo ?: return
         _uiState.update { it.copy(uninstallConfirmManifest = null) }
+        if (!uninstallingPluginIds.add(manifest.id)) return
         vmScope.launch(mainDispatcher) {
-            val success = bridge.uninstall(repo, manifest.id)
-            if (success) {
-                bridge.resetPluginPermissions(
-                    boundAppContext,
-                    boundPermissionStore,
-                    boundPermissionGate,
-                    manifest.id,
-                )
-                _toastEvents.send(PluginsTabToast.Uninstalled(manifest.name))
+            try {
+                val success = bridge.uninstall(repo, manifest.id)
+                if (success) {
+                    bridge.resetPluginPermissions(
+                        boundAppContext,
+                        boundPermissionStore,
+                        boundPermissionGate,
+                        manifest.id,
+                    )
+                    _toastEvents.send(PluginsTabToast.Uninstalled(manifest.name))
+                }
+            } finally {
+                uninstallingPluginIds.remove(manifest.id)
             }
         }
     }

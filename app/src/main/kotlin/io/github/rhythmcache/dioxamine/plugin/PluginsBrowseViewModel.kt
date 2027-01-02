@@ -132,6 +132,7 @@ class PluginsBrowseViewModel internal constructor(
     }
 
     fun refresh() {
+        if (_uiState.value.isRefreshing) return
         vmScope.launch(mainDispatcher) {
             _uiState.update { it.copy(isRefreshing = true) }
             try {
@@ -164,6 +165,7 @@ class PluginsBrowseViewModel internal constructor(
 
     fun installPlugin(plugin: PluginIndexItem) {
         val repo = boundRepo ?: return
+        if (plugin.id in _uiState.value.installingPluginIds) return
         vmScope.launch(mainDispatcher) {
             _uiState.update { it.copy(installingPluginIds = it.installingPluginIds + plugin.id) }
             try {

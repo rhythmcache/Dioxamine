@@ -140,4 +140,37 @@ class PluginsBrowseViewModelTest {
             disp.close()
         }
     }
+
+    @Test
+    fun refresh_ignoresDuplicateCallsWhileInFlight() = runBlocking {
+        val (scope, disp) = testScope()
+        try {
+            val bridge = FakeBrowseBridge()
+            val gate = CompletableDeferred<Result<CachedPluginFeed>>()
+            bridge.fetchGate = gate
+            var fetchCalls = 0
+            val countingBridge = object : PluginsBrowseBridge by bridge {
+                override suspend fun fetchOnlineFeed(appContext: Context?): Result<CachedPluginFeed> {
+                    fetchCalls++
+                    return bridge.fetchOnlineFeed(appContext)
+                }
+            }
+            val vm = PluginsBrowseViewModel(bridge = countingBridge, scopeOverride = scope, mainDispatcher = disp)
+
+            vm.refresh()
+            val started = CountDownLatch(1)
+            disp.executor.execute { started.countDown() }
+            started.await(2, TimeUnit.SECONDS)
+            assertTrue(vm.uiState.value.isRefreshing)
+
+            vm.refresh()
+            assertEquals(1, fetchCalls)
+
+            gate.complete(Result.success(bridge.cachedFeed!!))
+            assertEquals(PluginsBrowseToast.Refreshed, vm.toastEvents.first())
+        } finally {
+            scope.cancel()
+            disp.close()
+        }
+    }
 }
