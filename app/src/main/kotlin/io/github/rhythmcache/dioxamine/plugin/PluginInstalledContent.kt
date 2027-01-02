@@ -68,6 +68,7 @@ internal fun PluginInstalledContent(
     onUninstallConfirmChange: (PluginManifest?) -> Unit,
 ) {
     val context = LocalContext.current
+    val linkColor = MaterialTheme.colorScheme.primary
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (installedPlugins.isEmpty()) {
@@ -692,9 +693,6 @@ internal fun PluginInstalledContent(
             onDismiss = { onPermissionsDialogChange(null) },
         )
     }
-}
-
-
 }
 
 @Composable

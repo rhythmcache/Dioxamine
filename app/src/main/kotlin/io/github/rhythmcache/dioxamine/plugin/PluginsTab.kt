@@ -224,4 +224,5 @@ fun PluginsTab(
             }
         }
     }
+}
 
