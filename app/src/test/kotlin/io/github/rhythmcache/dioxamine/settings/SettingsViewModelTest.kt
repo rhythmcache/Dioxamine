@@ -38,6 +38,8 @@ class SettingsViewModelTest {
         val pluginsFlow = MutableStateFlow<List<PluginManifest>>(emptyList())
         var loggerEnabled = true
         var clearLogsCalls = 0
+        var onClearLogsStarted: (() -> Unit)? = null
+        var onClearLogsBlock: (() -> Unit)? = null
         var writeLogsCalls = 0
         var releaseGate: CompletableDeferred<Result<AppReleaseInfo>>? = null
         var releaseResult: Result<AppReleaseInfo> = Result.success(
@@ -78,6 +80,8 @@ class SettingsViewModelTest {
         }
 
         override fun clearPersistedLogs() {
+            onClearLogsStarted?.invoke()
+            onClearLogsBlock?.invoke()
             clearLogsCalls++
         }
 
@@ -154,11 +158,18 @@ class SettingsViewModelTest {
         val (scope, disp) = testScope()
         val ioDisp = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         try {
-            val bridge = FakeSettingsBridge()
+            val started = CountDownLatch(1)
+            val allowFinish = CountDownLatch(1)
+            val bridge = FakeSettingsBridge().apply {
+                onClearLogsStarted = { started.countDown() }
+                onClearLogsBlock = { allowFinish.await(2, TimeUnit.SECONDS) }
+            }
             val vm = SettingsViewModel(bridge = bridge, scopeOverride = scope, mainDispatcher = disp, ioDispatcher = ioDisp)
 
             vm.clearLogs()
+            assertTrue(started.await(2, TimeUnit.SECONDS))
             scope.cancel()
+            allowFinish.countDown()
 
             val latch = CountDownLatch(1)
             ioDisp.executor.execute { latch.countDown() }
