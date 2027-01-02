@@ -67,11 +67,17 @@ class PluginsBrowseViewModelTest {
 
             vm.refresh()
             assertEquals(PluginsBrowseToast.Refreshed, vm.toastEvents.first())
+            val done1 = CountDownLatch(1)
+            disp.executor.execute { done1.countDown() }
+            done1.await(2, TimeUnit.SECONDS)
             assertFalse(vm.uiState.value.isRefreshing)
 
             bridge.fetchResult = Result.failure(IOException("offline"))
             vm.refresh()
             assertEquals(PluginsBrowseToast.RefreshFailed("offline"), vm.toastEvents.first())
+            val done2 = CountDownLatch(1)
+            disp.executor.execute { done2.countDown() }
+            done2.await(2, TimeUnit.SECONDS)
             assertFalse(vm.uiState.value.isRefreshing)
 
             bridge.fetchResult = Result.failure(CancellationException("cancelled"))

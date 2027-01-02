@@ -5,8 +5,8 @@ import androidx.lifecycle.ViewModel
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.core.DeviceConnection
-import io.github.rhythmcache.dioxamine.fastboot.FastbootClient
 import io.github.rhythmcache.dioxamine.fastboot.FastbootDevice
+import io.github.rhythmcache.fastboot.FastbootClient
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
