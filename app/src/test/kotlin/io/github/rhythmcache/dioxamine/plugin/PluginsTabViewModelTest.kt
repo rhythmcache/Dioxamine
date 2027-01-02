@@ -13,7 +13,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class PluginsTabViewModelTest {
 
@@ -24,8 +26,10 @@ class PluginsTabViewModelTest {
         val sessionGranted = mutableSetOf<Pair<String, PluginPermission>>()
         var uninstallResult = true
         var resetPermissionsCount = 0
+        var dirSizeBytes = 4096L
 
         override fun pluginsDir(appContext: Context?): File? = null
+        override fun computePluginDirSize(appContext: Context?, pluginId: String): Long = dirSizeBytes
         override fun installedPluginsFlow(repo: PluginRepository): StateFlow<List<PluginManifest>> = installedFlow
         override fun availableUpdatesFlow(repo: PluginRepository): StateFlow<Map<String, PluginUpdateInfo>> = updatesFlow
         override suspend fun checkForUpdates(repo: PluginRepository) {}
@@ -128,6 +132,36 @@ class PluginsTabViewModelTest {
             vm.showPermissionsDialog(null)
             assertNull(vm.uiState.value.permissionsDialogManifest)
             assertTrue(vm.uiState.value.permissionDialogEntries.isEmpty())
+        } finally {
+            scope.cancel()
+            disp.close()
+        }
+    }
+
+    @Test
+    fun showInfoDialog_loadsDirSizeOffMain() {
+        val (scope, disp) = testScope()
+        try {
+            val bridge = FakePluginsTabBridge().apply { dirSizeBytes = 12345L }
+            val vm = PluginsTabViewModel(
+                bridge = bridge,
+                scopeOverride = scope,
+                mainDispatcher = disp,
+                ioDispatcher = disp,
+            )
+            val manifest = sampleManifest()
+
+            vm.showInfoDialog(manifest)
+            val latch = CountDownLatch(1)
+            disp.executor.execute { latch.countDown() }
+            latch.await(2, TimeUnit.SECONDS)
+
+            assertEquals(manifest, vm.uiState.value.infoDialogManifest)
+            assertEquals(12345L, vm.uiState.value.infoDialogDirSizeBytes)
+
+            vm.showInfoDialog(null)
+            assertNull(vm.uiState.value.infoDialogManifest)
+            assertNull(vm.uiState.value.infoDialogDirSizeBytes)
         } finally {
             scope.cancel()
             disp.close()

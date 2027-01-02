@@ -16,10 +16,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 internal interface PluginsTabBridge {
     fun pluginsDir(appContext: Context?): File?
+    fun computePluginDirSize(appContext: Context?, pluginId: String): Long
     fun installedPluginsFlow(repo: PluginRepository): StateFlow<List<PluginManifest>>
     fun availableUpdatesFlow(repo: PluginRepository): StateFlow<Map<String, PluginUpdateInfo>>
     suspend fun checkForUpdates(repo: PluginRepository)
@@ -75,6 +77,13 @@ private object DefaultPluginsTabBridge : PluginsTabBridge {
 
     override fun pluginsDir(appContext: Context?): File? =
         appContext?.let { File(it.filesDir, "plugins") }
+
+    override fun computePluginDirSize(appContext: Context?, pluginId: String): Long {
+        val baseDir = pluginsDir(appContext) ?: return 0L
+        val dir = File(baseDir, pluginId)
+        if (!dir.exists()) return 0L
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
 
     override fun installedPluginsFlow(repo: PluginRepository): StateFlow<List<PluginManifest>> =
         repo.installedPlugins
@@ -154,12 +163,14 @@ class PluginsTabViewModel internal constructor(
     private val bridge: PluginsTabBridge = DefaultPluginsTabBridge,
     private val scopeOverride: CoroutineScope? = null,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     constructor() : this(
         bridge = DefaultPluginsTabBridge,
         scopeOverride = null,
         mainDispatcher = Dispatchers.Main.immediate,
+        ioDispatcher = Dispatchers.IO,
     )
 
     private val vmScope: CoroutineScope
@@ -176,6 +187,7 @@ class PluginsTabViewModel internal constructor(
     private var boundPermissionStore: PluginPermissionStore? = null
     private var boundAppContext: Context? = null
     private var repoObserversJob: Job? = null
+    private var dirSizeJob: Job? = null
     private var isInstallingZip = false
     private val uninstallingPluginIds = mutableSetOf<String>()
 
@@ -227,7 +239,28 @@ class PluginsTabViewModel internal constructor(
     }
 
     fun showInfoDialog(manifest: PluginManifest?) {
-        _uiState.update { it.copy(infoDialogManifest = manifest) }
+        dirSizeJob?.cancel()
+        if (manifest == null) {
+            _uiState.update {
+                it.copy(infoDialogManifest = null, infoDialogDirSizeBytes = null)
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(infoDialogManifest = manifest, infoDialogDirSizeBytes = null)
+        }
+        dirSizeJob = vmScope.launch(mainDispatcher) {
+            val size = withContext(ioDispatcher) {
+                bridge.computePluginDirSize(boundAppContext, manifest.id)
+            }
+            _uiState.update { state ->
+                if (state.infoDialogManifest?.id == manifest.id) {
+                    state.copy(infoDialogDirSizeBytes = size)
+                } else {
+                    state
+                }
+            }
+        }
     }
 
     fun showPermissionsDialog(manifest: PluginManifest?) {

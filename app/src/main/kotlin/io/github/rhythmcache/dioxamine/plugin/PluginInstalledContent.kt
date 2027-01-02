@@ -428,14 +428,7 @@ internal fun PluginInstalledContent(
             }
         }
 
-        val pluginDirSize = remember(manifest.id, state.pluginsDir) {
-            val dir = state.pluginsDir?.let { File(it, manifest.id) }
-            if (dir != null && dir.exists()) {
-                dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-            } else {
-                0L
-            }
-        }
+        val pluginDirSize = state.infoDialogDirSizeBytes ?: 0L
 
         AlertDialog(
             onDismissRequest = { actions.onShowInfoDialog(null) },

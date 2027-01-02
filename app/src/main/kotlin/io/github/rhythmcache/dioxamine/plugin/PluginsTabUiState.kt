@@ -19,6 +19,7 @@ data class PluginsTabUiState(
     val updatingPluginIds: Set<String> = emptySet(),
     val pluginsDir: File? = null,
     val infoDialogManifest: PluginManifest? = null,
+    val infoDialogDirSizeBytes: Long? = null,
     val permissionsDialogManifest: PluginManifest? = null,
     val permissionDialogEntries: List<PluginPermissionEntry> = emptyList(),
     val uninstallConfirmManifest: PluginManifest? = null,

@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal interface PluginsBrowseBridge {
     fun installedPluginsFlow(repo: PluginRepository): StateFlow<List<PluginManifest>>
@@ -56,12 +57,14 @@ class PluginsBrowseViewModel internal constructor(
     private val bridge: PluginsBrowseBridge = DefaultPluginsBrowseBridge,
     private val scopeOverride: CoroutineScope? = null,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     constructor() : this(
         bridge = DefaultPluginsBrowseBridge,
         scopeOverride = null,
         mainDispatcher = Dispatchers.Main.immediate,
+        ioDispatcher = Dispatchers.IO,
     )
 
     private val vmScope: CoroutineScope
@@ -103,7 +106,9 @@ class PluginsBrowseViewModel internal constructor(
 
     private fun initFeed() {
         vmScope.launch(mainDispatcher) {
-            val cached = bridge.loadOnlineCache(boundAppContext)
+            val cached = withContext(ioDispatcher) {
+                bridge.loadOnlineCache(boundAppContext)
+            }
             if (cached != null) {
                 _uiState.update { it.copy(feedData = cached) }
             } else {
