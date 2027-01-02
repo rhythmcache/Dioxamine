@@ -1,9 +1,6 @@
 package io.github.rhythmcache.dioxamine.plugin
 
-import android.content.Intent
 import android.graphics.BitmapFactory
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
@@ -44,31 +40,17 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.core.formatFileSize
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import java.io.File
 
 @Composable
 internal fun PluginInstalledContent(
-    repo: PluginRepository,
-    permissionGate: PluginPermissionGate?,
-    permStore: PluginPermissionStore,
-    coroutineScope: CoroutineScope,
-    installedPlugins: List<PluginManifest>,
-    availableUpdates: Map<String, PluginUpdateInfo>,
-    updatingPluginIds: MutableList<String>,
+    state: PluginsTabUiState,
+    actions: PluginsTabActions,
     docsAnnotatedText: AnnotatedString,
-    onOpenPlugin: (pluginId: String) -> Unit,
-    onPickZip: () -> Unit,
-    infoDialogManifest: PluginManifest?,
-    onInfoDialogChange: (PluginManifest?) -> Unit,
-    permissionsDialogManifest: PluginManifest?,
-    onPermissionsDialogChange: (PluginManifest?) -> Unit,
-    uninstallConfirmManifest: PluginManifest?,
-    onUninstallConfirmChange: (PluginManifest?) -> Unit,
 ) {
-    val context = LocalContext.current
     val linkColor = MaterialTheme.colorScheme.primary
+    val installedPlugins = state.installedPlugins
+    val availableUpdates = state.availableUpdates
 
                     Box(modifier = Modifier.fillMaxSize()) {
                         if (installedPlugins.isEmpty()) {
@@ -148,11 +130,11 @@ internal fun PluginInstalledContent(
                 items(installedPlugins, key = { it.id }) { manifest ->
                     var menuExpanded by remember { mutableStateOf(false) }
 
-                    val iconBitmap = remember(manifest.id, manifest.icon) {
-                        val pluginDir = File(context.filesDir, "plugins/${manifest.id}")
+                    val iconBitmap = remember(manifest.id, manifest.icon, state.pluginsDir) {
+                        val pluginDir = state.pluginsDir?.let { File(it, manifest.id) }
                         val iconFileName = manifest.icon ?: "icon.png"
-                        val iconFile = File(pluginDir, iconFileName)
-                        if (iconFile.exists() && iconFile.isFile) {
+                        val iconFile = pluginDir?.let { File(it, iconFileName) }
+                        if (iconFile != null && iconFile.exists() && iconFile.isFile) {
                             try {
                                 BitmapFactory.decodeFile(iconFile.absolutePath)?.asImageBitmap()
                             } catch (e: Exception) {
@@ -176,7 +158,7 @@ internal fun PluginInstalledContent(
                                 modifier =
                                     Modifier
                                         .fillMaxWidth()
-                                        .clickable { onOpenPlugin(manifest.id) }
+                                        .clickable { actions.onOpenPlugin(manifest.id) }
                                         .padding(horizontal = 16.dp, vertical = 14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -280,7 +262,7 @@ internal fun PluginInstalledContent(
                                             },
                                             onClick = {
                                                 menuExpanded = false
-                                                onInfoDialogChange(manifest)
+                                                actions.onShowInfoDialog(manifest)
                                             },
                                         )
                                         DropdownMenuItem(
@@ -293,7 +275,7 @@ internal fun PluginInstalledContent(
                                             },
                                             onClick = {
                                                 menuExpanded = false
-                                                onPermissionsDialogChange(manifest)
+                                                actions.onShowPermissionsDialog(manifest)
                                             },
                                         )
                                         DropdownMenuItem(
@@ -312,7 +294,7 @@ internal fun PluginInstalledContent(
                                             },
                                             onClick = {
                                                 menuExpanded = false
-                                                onUninstallConfirmChange(manifest)
+                                                actions.onShowUninstallConfirm(manifest)
                                             },
                                         )
                                     }
@@ -363,12 +345,7 @@ internal fun PluginInstalledContent(
                                             (changelogUrl.startsWith("http://", ignoreCase = true) || changelogUrl.startsWith("https://", ignoreCase = true))
                                         if (isHttpChangelog) {
                                             TextButton(
-                                                onClick = {
-                                                    runCatching {
-                                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(changelogUrl))
-                                                        context.startActivity(intent)
-                                                    }
-                                                },
+                                                onClick = { actions.onOpenUrl(changelogUrl!!) },
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                                 modifier = Modifier.height(34.dp),
                                                 shape = RoundedCornerShape(8.dp),
@@ -380,30 +357,9 @@ internal fun PluginInstalledContent(
                                             }
                                         }
 
-                                        val isUpdating = updatingPluginIds.contains(manifest.id)
+                                        val isUpdating = manifest.id in state.updatingPluginIds
                                         Button(
-                                        onClick = {
-                                            coroutineScope.launch {
-                                                updatingPluginIds.add(manifest.id)
-                                                val result = repo.downloadAndInstallUpdate(manifest, updateInfo)
-                                                updatingPluginIds.remove(manifest.id)
-                                                val message =
-                                                    when (result) {
-                                                        is PluginInstallResult.Installed ->
-                                                            context.getString(R.string.plugins_msg_installed, result.manifest.name)
-
-                                                        is PluginInstallResult.Updated ->
-                                                            context.getString(R.string.plugins_msg_updated, result.new.name, result.new.version)
-
-                                                        is PluginInstallResult.UpdateRejected ->
-                                                            context.getString(R.string.plugins_msg_rejected)
-
-                                                        is PluginInstallResult.Error ->
-                                                            context.getString(R.string.plugins_msg_error, result.message)
-                                                    }
-                                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                                            }
-                                        },
+                                        onClick = { actions.onUpdatePlugin(manifest, updateInfo) },
                                         enabled = !isUpdating,
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                         modifier = Modifier.height(34.dp),
@@ -443,7 +399,7 @@ internal fun PluginInstalledContent(
     }
 
                         FloatingActionButton(
-                            onClick = { onPickZip() },
+                            onClick = { actions.onPickZipClick() },
                             modifier =
                                 Modifier
                                     .align(Alignment.BottomEnd)
@@ -456,12 +412,12 @@ internal fun PluginInstalledContent(
                         }
                     }
 
-    infoDialogManifest?.let { manifest ->
-        val dialogIconBitmap = remember(manifest.id, manifest.icon) {
-            val pluginDir = File(context.filesDir, "plugins/${manifest.id}")
+    state.infoDialogManifest?.let { manifest ->
+        val dialogIconBitmap = remember(manifest.id, manifest.icon, state.pluginsDir) {
+            val pluginDir = state.pluginsDir?.let { File(it, manifest.id) }
             val iconFileName = manifest.icon ?: "icon.png"
-            val iconFile = File(pluginDir, iconFileName)
-            if (iconFile.exists() && iconFile.isFile) {
+            val iconFile = pluginDir?.let { File(it, iconFileName) }
+            if (iconFile != null && iconFile.exists() && iconFile.isFile) {
                 try {
                     BitmapFactory.decodeFile(iconFile.absolutePath)?.asImageBitmap()
                 } catch (e: Exception) {
@@ -472,9 +428,9 @@ internal fun PluginInstalledContent(
             }
         }
 
-        val pluginDirSize = remember(manifest.id) {
-            val dir = File(context.filesDir, "plugins/${manifest.id}")
-            if (dir.exists()) {
+        val pluginDirSize = remember(manifest.id, state.pluginsDir) {
+            val dir = state.pluginsDir?.let { File(it, manifest.id) }
+            if (dir != null && dir.exists()) {
                 dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
             } else {
                 0L
@@ -482,7 +438,7 @@ internal fun PluginInstalledContent(
         }
 
         AlertDialog(
-            onDismissRequest = { onInfoDialogChange(null) },
+            onDismissRequest = { actions.onShowInfoDialog(null) },
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -629,16 +585,16 @@ internal fun PluginInstalledContent(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { onInfoDialogChange(null) }) {
+                TextButton(onClick = { actions.onShowInfoDialog(null) }) {
                     Text(text = stringResource(R.string.cd_close))
                 }
             },
         )
     }
 
-    uninstallConfirmManifest?.let { manifest ->
+    state.uninstallConfirmManifest?.let { manifest ->
         AlertDialog(
-            onDismissRequest = { onUninstallConfirmChange(null) },
+            onDismissRequest = { actions.onShowUninstallConfirm(null) },
             title = {
                 Text(
                     text = stringResource(R.string.plugin_uninstall_title),
@@ -654,22 +610,7 @@ internal fun PluginInstalledContent(
             },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        val target = manifest
-                        onUninstallConfirmChange(null)
-                        coroutineScope.launch {
-                            val success = repo.uninstall(target.id)
-                            if (success) {
-                                permStore.resetPlugin(target.id)
-                                permissionGate?.clearSession(target.id)
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.plugin_msg_uninstalled, target.name),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
-                            }
-                        }
-                    },
+                    onClick = { actions.onConfirmUninstall(manifest) },
                 ) {
                     Text(
                         text = stringResource(R.string.plugin_menu_uninstall),
@@ -678,19 +619,24 @@ internal fun PluginInstalledContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { onUninstallConfirmChange(null) }) {
+                TextButton(onClick = { actions.onShowUninstallConfirm(null) }) {
                     Text(text = stringResource(R.string.btn_deny))
                 }
             },
         )
     }
 
-    permissionsDialogManifest?.let { manifest ->
+    state.permissionsDialogManifest?.let { manifest ->
         PluginSinglePermissionsDialog(
             manifest = manifest,
-            permissionStore = permStore,
-            permissionGate = permissionGate,
-            onDismiss = { onPermissionsDialogChange(null) },
+            entries = state.permissionDialogEntries,
+            onPolicyChange = { perm, newPolicy ->
+                actions.onSetPermissionPolicy(manifest.id, perm, newPolicy)
+            },
+            onResetSession = { perm ->
+                actions.onResetSessionPermission(manifest.id, perm)
+            },
+            onDismiss = { actions.onShowPermissionsDialog(null) },
         )
     }
 }
@@ -698,15 +644,11 @@ internal fun PluginInstalledContent(
 @Composable
 private fun PluginSinglePermissionsDialog(
     manifest: PluginManifest,
-    permissionStore: PluginPermissionStore,
-    permissionGate: PluginPermissionGate?,
+    entries: List<PluginPermissionEntry>,
+    onPolicyChange: (PluginPermission, PermissionPolicy) -> Unit,
+    onResetSession: (PluginPermission) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var triggerUpdate by remember { mutableStateOf(0) }
-    val declaredPermissions = remember(manifest.id) {
-        manifest.permissions.allList().mapNotNull { PluginPermission.fromManifestString(it) }
-    }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -725,7 +667,7 @@ private fun PluginSinglePermissionsDialog(
             )
         },
         text = {
-            if (declaredPermissions.isEmpty()) {
+            if (entries.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
                     contentAlignment = Alignment.Center,
@@ -744,38 +686,27 @@ private fun PluginSinglePermissionsDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    declaredPermissions.forEach { perm ->
-                        key(triggerUpdate, manifest.id, perm) {
-                            val currentPolicy = permissionStore.getPolicy(manifest.id, perm)
-                            val isSessionGranted = permissionGate?.isSessionGranted(manifest.id, perm) == true
-                            val isSessionDenied = permissionGate?.isSessionDenied(manifest.id, perm) == true
-
-                            Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                ),
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                            ) {
-                                PluginPermissionTile(
-                                    permission = perm,
-                                    currentPolicy = currentPolicy,
-                                    onPolicyChange = { newPolicy ->
-                                        permissionStore.setPolicy(manifest.id, perm, newPolicy)
-                                        if (newPolicy != PermissionPolicy.ASK) {
-                                            permissionGate?.clearSessionPermission(manifest.id, perm)
-                                        }
-                                        triggerUpdate++
-                                    },
-                                    isSessionGranted = isSessionGranted,
-                                    isSessionDenied = isSessionDenied,
-                                    onResetSession = {
-                                        permissionGate?.clearSessionPermission(manifest.id, perm)
-                                        triggerUpdate++
-                                    },
-                                    modifier = Modifier.padding(14.dp),
-                                )
-                            }
+                    entries.forEach { entry ->
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                        ) {
+                            PluginPermissionTile(
+                                permission = entry.permission,
+                                currentPolicy = entry.policy,
+                                onPolicyChange = { newPolicy ->
+                                    onPolicyChange(entry.permission, newPolicy)
+                                },
+                                isSessionGranted = entry.isSessionGranted,
+                                isSessionDenied = entry.isSessionDenied,
+                                onResetSession = {
+                                    onResetSession(entry.permission)
+                                },
+                                modifier = Modifier.padding(14.dp),
+                            )
                         }
                     }
                 }

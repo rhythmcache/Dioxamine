@@ -1,8 +1,5 @@
 package io.github.rhythmcache.dioxamine.plugin
 
-import android.content.Intent
-import android.net.Uri
-import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,7 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -41,82 +37,24 @@ import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import io.github.rhythmcache.dioxamine.BuildConfig
 import io.github.rhythmcache.dioxamine.R
-import kotlinx.coroutines.launch
 
 @Composable
 internal fun PluginBrowseContent(
-    repo: PluginRepository,
-    installedPlugins: List<PluginManifest>,
+    state: PluginsTabUiState,
+    actions: PluginsTabActions,
+    formatRelativeTime: (updatedIso: String?, fetchedAtMs: Long) -> String,
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    val repoManager = remember(context) { PluginOnlineRepositoryManager(context.applicationContext) }
-
-    var feedData by remember { mutableStateOf<CachedPluginFeed?>(null) }
-    var isLoading by remember { mutableStateOf(false) }
-    var isRefreshing by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedDetailPlugin by remember { mutableStateOf<PluginIndexItem?>(null) }
-    val installingPluginIds = remember { mutableStateListOf<String>() }
-
-    val refreshRepo: () -> Unit = {
-        coroutineScope.launch {
-            isRefreshing = true
-            val result = repoManager.fetchFromNetwork()
-            result.fold(
-                onSuccess = { feed ->
-                    feedData = feed
-                    errorMessage = null
-                    Toast.makeText(context, R.string.plugins_browse_refreshed, Toast.LENGTH_SHORT).show()
-                },
-                onFailure = { err ->
-                    val msg = err.message ?: context.getString(R.string.plugins_browse_empty)
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.plugins_browse_refresh_failed, msg),
-                        Toast.LENGTH_LONG,
-                    ).show()
-                },
-            )
-            isRefreshing = false
-        }
+    val installedPlugins = state.installedPlugins
+    val feedData = state.feedData
+    val isLoading = state.isLoadingBrowse
+    val isRefreshing = state.isRefreshingBrowse
+    val errorMessage = when {
+        state.browseErrorUseDefault -> stringResource(R.string.plugins_browse_empty)
+        else -> state.browseError
     }
-
-    LaunchedEffect(Unit) {
-        val cached = repoManager.loadCache()
-        if (cached != null) {
-            feedData = cached
-        } else {
-            isLoading = true
-            val result = repoManager.fetchFromNetwork()
-            result.fold(
-                onSuccess = { feed ->
-                    feedData = feed
-                    errorMessage = null
-                },
-                onFailure = { err ->
-                    errorMessage = err.message ?: context.getString(R.string.plugins_browse_empty)
-                },
-            )
-            isLoading = false
-        }
-    }
-
-    fun installOnlinePlugin(plugin: PluginIndexItem) {
-        coroutineScope.launch {
-            installingPluginIds.add(plugin.id)
-            val result = downloadAndInstallPlugin(context, repo, plugin)
-            installingPluginIds.remove(plugin.id)
-            val message = when (result) {
-                is PluginInstallResult.Installed -> context.getString(R.string.plugins_msg_installed, result.manifest.name)
-                is PluginInstallResult.Updated -> context.getString(R.string.plugins_msg_updated, result.new.name, result.new.version)
-                is PluginInstallResult.UpdateRejected -> context.getString(R.string.plugins_msg_rejected)
-                is PluginInstallResult.Error -> context.getString(R.string.plugins_msg_error, result.message)
-            }
-            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-        }
-    }
+    val searchQuery = state.searchQuery
+    val selectedDetailPlugin = state.selectedDetailPlugin
+    val installingPluginIds = state.installingPluginIds
 
     val linkColor = MaterialTheme.colorScheme.primary
     val submissionPrompt = stringResource(R.string.plugins_submission_prompt)
@@ -182,7 +120,7 @@ internal fun PluginBrowseContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val relativeTime = remember(feedData) {
-                feedData?.let { formatRelativeTime(context, it.updated, it.fetchedAtMs) } ?: ""
+                feedData?.let { formatRelativeTime(it.updated, it.fetchedAtMs) } ?: ""
             }
 
             if (relativeTime.isNotBlank()) {
@@ -197,7 +135,7 @@ internal fun PluginBrowseContent(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { if (!isRefreshing && !isLoading) refreshRepo() },
+                    onClick = { if (!isRefreshing && !isLoading) actions.onRefreshBrowse() },
                     enabled = !isRefreshing && !isLoading,
                 ) {
                     if (isRefreshing) {
@@ -218,7 +156,7 @@ internal fun PluginBrowseContent(
 
         OutlinedTextField(
             value = searchQuery,
-            onValueChange = { searchQuery = it },
+            onValueChange = actions.onSearchQueryChange,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp),
@@ -238,7 +176,7 @@ internal fun PluginBrowseContent(
             },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { searchQuery = "" }) {
+                    IconButton(onClick = { actions.onSearchQueryChange("") }) {
                         Icon(
                             imageVector = Icons.Filled.Clear,
                             contentDescription = null,
@@ -282,7 +220,7 @@ internal fun PluginBrowseContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(16.dp))
-                    Button(onClick = { refreshRepo() }) {
+                    Button(onClick = { actions.onRefreshBrowse() }) {
                         Text(stringResource(R.string.btn_retry))
                     }
                 }
@@ -325,8 +263,8 @@ internal fun PluginBrowseContent(
                                 plugin = item,
                                 installed = installed,
                                 isInstalling = isInstalling,
-                                onInstall = { installOnlinePlugin(item) },
-                                onClick = { selectedDetailPlugin = item },
+                                onInstall = { actions.onInstallOnlinePlugin(item) },
+                                onClick = { actions.onSelectDetailPlugin(item) },
                             )
                         }
                     }
@@ -343,8 +281,9 @@ internal fun PluginBrowseContent(
             plugin = plugin,
             installed = installed,
             isInstalling = isInstalling,
-            onInstall = { installOnlinePlugin(plugin) },
-            onDismiss = { selectedDetailPlugin = null },
+            onInstall = { actions.onInstallOnlinePlugin(plugin) },
+            onOpenUrl = actions.onOpenUrl,
+            onDismiss = { actions.onSelectDetailPlugin(null) },
         )
     }
 }
@@ -508,9 +447,9 @@ private fun PluginOnlineDetailDialog(
     installed: PluginManifest?,
     isInstalling: Boolean,
     onInstall: () -> Unit,
+    onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val context = LocalContext.current
     val iconBitmap = remember(plugin.icon) { decodeBase64Icon(plugin.icon) }
     val allPerms = remember(plugin.permissions) { plugin.permissions.allList() }
 
@@ -594,11 +533,7 @@ private fun PluginOnlineDetailDialog(
                     ) {
                         validHomepage?.let { url ->
                             OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                    }
-                                },
+                                onClick = { onOpenUrl(url) },
                                 shape = RoundedCornerShape(8.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 modifier = Modifier.height(30.dp),
@@ -608,11 +543,7 @@ private fun PluginOnlineDetailDialog(
                         }
                         validRepo?.let { url ->
                             OutlinedButton(
-                                onClick = {
-                                    runCatching {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                                    }
-                                },
+                                onClick = { onOpenUrl(url) },
                                 shape = RoundedCornerShape(8.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                 modifier = Modifier.height(30.dp),
@@ -687,11 +618,7 @@ private fun PluginOnlineDetailDialog(
                 val changelogUrl = plugin.changelog?.trim()
                 if (!changelogUrl.isNullOrBlank() && (changelogUrl.startsWith("http://", ignoreCase = true) || changelogUrl.startsWith("https://", ignoreCase = true))) {
                     TextButton(
-                        onClick = {
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(changelogUrl)))
-                            }
-                        },
+                        onClick = { onOpenUrl(changelogUrl) },
                         shape = RoundedCornerShape(12.dp),
                     ) {
                         Text(stringResource(R.string.plugin_btn_changelog))

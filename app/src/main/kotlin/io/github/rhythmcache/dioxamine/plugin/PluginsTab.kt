@@ -1,5 +1,7 @@
 package io.github.rhythmcache.dioxamine.plugin
 
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -12,13 +14,13 @@ import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
@@ -27,9 +29,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import io.github.rhythmcache.dioxamine.BuildConfig
 import io.github.rhythmcache.dioxamine.R
-import kotlinx.coroutines.launch
+import io.github.rhythmcache.dioxamine.core.rememberViewModelStoreOwner
+import kotlinx.coroutines.Dispatchers
 
 enum class PluginTopTab(
     @StringRes val labelRes: Int,
@@ -46,25 +52,98 @@ fun PluginsTab(
     permissionStore: PluginPermissionStore? = null,
     onOpenPlugin: (pluginId: String) -> Unit,
 ) {
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-    val permStore = remember(context) { permissionStore ?: permissionGate?.store ?: PluginPermissionStore(context.applicationContext) }
-    val installedPlugins by repo.installedPlugins.collectAsState()
-    val availableUpdates by repo.availableUpdates.collectAsState()
-    val updatingPluginIds = remember { mutableStateListOf<String>() }
+    // Scoped inside PluginsTab (not PluginsScreen) because PluginsScreen swaps PluginsTab out
+    // for PluginRunnerScreen without a SaveableStateHolder; keeping this owner here preserves
+    // resetting tab/browse state when opening a plugin or switching main tabs.
+    val tabOwner = rememberViewModelStoreOwner()
+    CompositionLocalProvider(LocalViewModelStoreOwner provides tabOwner) {
+        PluginsTabRoute(
+            repo = repo,
+            permissionGate = permissionGate,
+            onOpenPlugin = onOpenPlugin,
+        )
+    }
+}
 
-    LaunchedEffect(installedPlugins) {
-        repo.checkForUpdates()
+@Composable
+private fun PluginsTabRoute(
+    repo: PluginRepository,
+    permissionGate: PluginPermissionGate?,
+    onOpenPlugin: (pluginId: String) -> Unit,
+) {
+    val context = LocalContext.current
+    val tabVm: PluginsTabViewModel = viewModel()
+    val uiState by tabVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
+
+    LaunchedEffect(tabVm, repo, permissionGate) {
+        tabVm.bind(
+            appContext = context.applicationContext,
+            repo = repo,
+            permissionGate = permissionGate,
+        )
     }
 
-    var infoDialogManifest by remember { mutableStateOf<PluginManifest?>(null) }
-    var permissionsDialogManifest by remember { mutableStateOf<PluginManifest?>(null) }
-    var uninstallConfirmManifest by remember { mutableStateOf<PluginManifest?>(null) }
+    LaunchedEffect(tabVm) {
+        tabVm.toastEvents.collect { event ->
+            val (message, duration) = when (event) {
+                is PluginsTabToast.InstallSuccess ->
+                    context.getString(R.string.plugins_msg_installed, event.name) to Toast.LENGTH_LONG
+                is PluginsTabToast.UpdateSuccess ->
+                    context.getString(R.string.plugins_msg_updated, event.name, event.version) to Toast.LENGTH_LONG
+                is PluginsTabToast.UpdateRejected ->
+                    context.getString(R.string.plugins_msg_rejected) to Toast.LENGTH_LONG
+                is PluginsTabToast.InstallError ->
+                    context.getString(R.string.plugins_msg_error, event.message) to Toast.LENGTH_LONG
+                is PluginsTabToast.Uninstalled ->
+                    context.getString(R.string.plugin_msg_uninstalled, event.name) to Toast.LENGTH_SHORT
+                is PluginsTabToast.BrowseRefreshed ->
+                    context.getString(R.string.plugins_browse_refreshed) to Toast.LENGTH_SHORT
+                is PluginsTabToast.BrowseRefreshFailed -> {
+                    val msg = event.message ?: context.getString(R.string.plugins_browse_empty)
+                    context.getString(R.string.plugins_browse_refresh_failed, msg) to Toast.LENGTH_LONG
+                }
+            }
+            Toast.makeText(context, message, duration).show()
+        }
+    }
+
+    val pickZipLauncher =
+        rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri != null) {
+                tabVm.installZipUri(uri)
+            }
+        }
+
+    val currentOnOpenPlugin by rememberUpdatedState(onOpenPlugin)
+    val actions = remember(tabVm, context, pickZipLauncher) {
+        PluginsTabActions(
+            onSelectTopTab = tabVm::selectTopTab,
+            onOpenPlugin = { id -> currentOnOpenPlugin(id) },
+            onPickZipClick = { pickZipLauncher.launch(arrayOf("application/zip")) },
+            onUpdatePlugin = tabVm::updatePlugin,
+            onShowInfoDialog = tabVm::showInfoDialog,
+            onShowPermissionsDialog = tabVm::showPermissionsDialog,
+            onShowUninstallConfirm = tabVm::showUninstallConfirm,
+            onConfirmUninstall = tabVm::confirmUninstall,
+            onSetPermissionPolicy = tabVm::setPermissionPolicy,
+            onResetSessionPermission = tabVm::resetSessionPermission,
+            onRefreshBrowse = tabVm::refreshBrowse,
+            onSearchQueryChange = tabVm::updateSearchQuery,
+            onSelectDetailPlugin = tabVm::selectDetailPlugin,
+            onInstallOnlinePlugin = tabVm::installOnlinePlugin,
+            onOpenUrl = { url ->
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                }
+            },
+        )
+    }
 
     val linkColor = MaterialTheme.colorScheme.primary
     val docsPrompt = stringResource(R.string.plugins_docs_prompt)
     val docsLink = stringResource(R.string.plugins_docs_link)
-
     val docsAnnotatedText = remember(docsPrompt, docsLink, linkColor) {
         buildAnnotatedString {
             append(docsPrompt)
@@ -89,33 +168,23 @@ fun PluginsTab(
         }
     }
 
-    val pickZipLauncher =
-        rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenDocument(),
-        ) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
-            coroutineScope.launch {
-                val result = repo.install(uri)
-                val message =
-                    when (result) {
-                        is PluginInstallResult.Installed ->
-                            context.getString(R.string.plugins_msg_installed, result.manifest.name)
+    PluginsTabContent(
+        state = uiState,
+        actions = actions,
+        docsAnnotatedText = docsAnnotatedText,
+        formatRelativeTime = { updatedIso, fetchedAtMs ->
+            formatRelativeTime(context, updatedIso, fetchedAtMs)
+        },
+    )
+}
 
-                        is PluginInstallResult.Updated ->
-                            context.getString(R.string.plugins_msg_updated, result.new.name, result.new.version)
-
-                        is PluginInstallResult.UpdateRejected ->
-                            context.getString(R.string.plugins_msg_rejected)
-
-                        is PluginInstallResult.Error ->
-                            context.getString(R.string.plugins_msg_error, result.message)
-                    }
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-            }
-        }
-
-    var selectedTopTab by rememberSaveable { mutableStateOf(PluginTopTab.INSTALLED) }
-
+@Composable
+internal fun PluginsTabContent(
+    state: PluginsTabUiState,
+    actions: PluginsTabActions,
+    docsAnnotatedText: AnnotatedString,
+    formatRelativeTime: (updatedIso: String?, fetchedAtMs: Long) -> String,
+) {
     Column(modifier = Modifier.fillMaxSize()) {
         Text(
             text = stringResource(R.string.tab_plugins),
@@ -140,7 +209,7 @@ fun PluginsTab(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 PluginTopTab.entries.forEach { tab ->
-                    val isSelected = selectedTopTab == tab
+                    val isSelected = state.selectedTopTab == tab
                     val backgroundColor by animateColorAsState(
                         targetValue =
                             if (isSelected) {
@@ -160,7 +229,7 @@ fun PluginsTab(
                         label = "tab_content",
                     )
                     Surface(
-                        onClick = { selectedTopTab = tab },
+                        onClick = { actions.onSelectTopTab(tab) },
                         shape = RoundedCornerShape(8.dp),
                         color = backgroundColor,
                         modifier = Modifier.weight(1f),
@@ -193,36 +262,23 @@ fun PluginsTab(
         }
 
         Box(modifier = Modifier.fillMaxSize()) {
-            when (selectedTopTab) {
+            when (state.selectedTopTab) {
                 PluginTopTab.INSTALLED -> {
                     PluginInstalledContent(
-                        repo = repo,
-                        permissionGate = permissionGate,
-                        permStore = permStore,
-                        coroutineScope = coroutineScope,
-                        installedPlugins = installedPlugins,
-                        availableUpdates = availableUpdates,
-                        updatingPluginIds = updatingPluginIds,
+                        state = state,
+                        actions = actions,
                         docsAnnotatedText = docsAnnotatedText,
-                        onOpenPlugin = onOpenPlugin,
-                        onPickZip = { pickZipLauncher.launch(arrayOf("application/zip")) },
-                        infoDialogManifest = infoDialogManifest,
-                        onInfoDialogChange = { infoDialogManifest = it },
-                        permissionsDialogManifest = permissionsDialogManifest,
-                        onPermissionsDialogChange = { permissionsDialogManifest = it },
-                        uninstallConfirmManifest = uninstallConfirmManifest,
-                        onUninstallConfirmChange = { uninstallConfirmManifest = it },
                     )
                 }
 
                 PluginTopTab.BROWSE -> {
                     PluginBrowseContent(
-                        repo = repo,
-                        installedPlugins = installedPlugins,
+                        state = state,
+                        actions = actions,
+                        formatRelativeTime = formatRelativeTime,
                     )
                 }
             }
         }
     }
 }
-
