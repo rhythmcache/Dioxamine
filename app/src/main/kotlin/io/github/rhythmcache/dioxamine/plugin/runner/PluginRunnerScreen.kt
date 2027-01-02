@@ -38,6 +38,7 @@ import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.AdbViewModel
 import io.github.rhythmcache.dioxamine.core.AppLogger
 import io.github.rhythmcache.dioxamine.core.LocalDarkTheme
+import io.github.rhythmcache.dioxamine.settings.SettingsPreferencesStore
 import io.github.rhythmcache.dioxamine.fastboot.FastbootViewModel
 import kotlinx.coroutines.Dispatchers
 import java.io.File
@@ -229,10 +230,11 @@ private fun PluginRunnerRoute(
                 .build()
         }
 
-    val webViewDebugEnabled = remember {
-        context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
-            .getBoolean("plugin_webview_debug", false)
+    val settingsStore = remember(context) {
+        SettingsPreferencesStore.getInstance(context.applicationContext)
     }
+    val settingsPrefs by settingsStore.state.collectAsStateWithLifecycle()
+    val webViewDebugEnabled = settingsPrefs.pluginWebViewDebug
 
     val actions = remember {
         PluginRunnerActions(
