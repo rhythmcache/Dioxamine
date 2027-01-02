@@ -332,12 +332,24 @@ class SettingsViewModel internal constructor(
     }
 
     fun importCustomKey(uri: Uri, onKeyBytesLoaded: (ByteArray) -> Unit) {
+        importCustomKeyWithReader(
+            readKeyBytes = { bridge.readUriBytes(boundAppContext, uri) },
+            onKeyBytesLoaded = onKeyBytesLoaded,
+        )
+    }
+
+    internal fun importCustomKeyWithReader(
+        readKeyBytes: () -> ByteArray?,
+        onKeyBytesLoaded: (ByteArray) -> Unit,
+    ) {
         vmScope.launch(mainDispatcher) {
-            val bytes = withContext(NonCancellable + ioDispatcher) {
-                runCatching { bridge.readUriBytes(boundAppContext, uri) }.getOrNull()
-            }
-            if (bytes != null) {
-                onKeyBytesLoaded(bytes)
+            withContext(NonCancellable) {
+                val bytes = withContext(ioDispatcher) {
+                    runCatching { readKeyBytes() }.getOrNull()
+                }
+                if (bytes != null) {
+                    onKeyBytesLoaded(bytes)
+                }
             }
         }
     }

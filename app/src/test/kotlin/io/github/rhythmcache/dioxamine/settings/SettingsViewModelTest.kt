@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -163,6 +164,43 @@ class SettingsViewModelTest {
             latch.await(2, TimeUnit.SECONDS)
 
             assertEquals(1, bridge.clearLogsCalls)
+        } finally {
+            disp.close()
+            ioDisp.close()
+        }
+    }
+
+    @Test
+    fun importCustomKey_loadsBytesEvenIfScopeCancelledMidRead() = runBlocking {
+        val (scope, disp) = testScope()
+        val ioDisp = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val bridge = FakeSettingsBridge()
+            val vm = SettingsViewModel(bridge = bridge, scopeOverride = scope, mainDispatcher = disp, ioDispatcher = ioDisp)
+
+            val readStarted = CountDownLatch(1)
+            val allowReadFinish = CountDownLatch(1)
+            val loadedLatch = CountDownLatch(1)
+            var loadedBytes: ByteArray? = null
+
+            vm.importCustomKeyWithReader(
+                readKeyBytes = {
+                    readStarted.countDown()
+                    allowReadFinish.await(2, TimeUnit.SECONDS)
+                    byteArrayOf(1, 2, 3)
+                },
+                onKeyBytesLoaded = { bytes ->
+                    loadedBytes = bytes
+                    loadedLatch.countDown()
+                },
+            )
+
+            assertTrue(readStarted.await(2, TimeUnit.SECONDS))
+            scope.cancel()
+            allowReadFinish.countDown()
+
+            assertTrue(loadedLatch.await(2, TimeUnit.SECONDS))
+            assertArrayEquals(byteArrayOf(1, 2, 3), loadedBytes)
         } finally {
             disp.close()
             ioDisp.close()
