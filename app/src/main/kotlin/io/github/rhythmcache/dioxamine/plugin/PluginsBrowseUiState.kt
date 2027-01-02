@@ -12,7 +12,7 @@ data class PluginsBrowseUiState(
     val errorUseDefault: Boolean = false,
     val searchQuery: String = "",
     val selectedDetailPlugin: PluginIndexItem? = null,
-    val installingPluginIds: Set<String> = emptySet(),
+    val busyPluginOps: Map<String, PluginBusyOperation> = emptyMap(),
 )
 
 sealed interface PluginsBrowseToast {

@@ -53,7 +53,7 @@ internal fun PluginBrowseContent(
     }
     val searchQuery = state.searchQuery
     val selectedDetailPlugin = state.selectedDetailPlugin
-    val installingPluginIds = state.installingPluginIds
+    val busyPluginOps = state.busyPluginOps
 
     val linkColor = MaterialTheme.colorScheme.primary
     val submissionPrompt = stringResource(R.string.plugins_submission_prompt)
@@ -256,12 +256,15 @@ internal fun PluginBrowseContent(
                     ) {
                         items(filteredPlugins, key = { it.id }) { item ->
                             val installed = installedPlugins.find { it.id == item.id }
-                            val isInstalling = installingPluginIds.contains(item.id)
+                            val busyOp = busyPluginOps[item.id]
+                            val isInstalling = busyOp == PluginBusyOperation.INSTALL
+                            val isBusy = busyOp != null
 
                             PluginOnlineTile(
                                 plugin = item,
                                 installed = installed,
                                 isInstalling = isInstalling,
+                                isBusy = isBusy,
                                 onInstall = { actions.onInstallPlugin(item) },
                                 onClick = { actions.onSelectDetailPlugin(item) },
                             )
@@ -274,12 +277,15 @@ internal fun PluginBrowseContent(
 
     selectedDetailPlugin?.let { plugin ->
         val installed = installedPlugins.find { it.id == plugin.id }
-        val isInstalling = installingPluginIds.contains(plugin.id)
+        val busyOp = busyPluginOps[plugin.id]
+        val isInstalling = busyOp == PluginBusyOperation.INSTALL
+        val isBusy = busyOp != null
 
         PluginOnlineDetailDialog(
             plugin = plugin,
             installed = installed,
             isInstalling = isInstalling,
+            isBusy = isBusy,
             onInstall = { actions.onInstallPlugin(plugin) },
             onOpenUrl = actions.onOpenUrl,
             onDismiss = { actions.onSelectDetailPlugin(null) },
@@ -292,6 +298,7 @@ private fun PluginOnlineTile(
     plugin: PluginIndexItem,
     installed: PluginManifest?,
     isInstalling: Boolean,
+    isBusy: Boolean,
     onInstall: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -393,6 +400,7 @@ private fun PluginOnlineTile(
                 installed != null && plugin.versionCode > installed.versionCode -> {
                     Button(
                         onClick = onInstall,
+                        enabled = !isBusy,
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.height(34.dp),
@@ -419,6 +427,7 @@ private fun PluginOnlineTile(
                 else -> {
                     FilledTonalButton(
                         onClick = onInstall,
+                        enabled = !isBusy,
                         shape = RoundedCornerShape(8.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         modifier = Modifier.height(34.dp),
@@ -445,6 +454,7 @@ private fun PluginOnlineDetailDialog(
     plugin: PluginIndexItem,
     installed: PluginManifest?,
     isInstalling: Boolean,
+    isBusy: Boolean,
     onInstall: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -632,7 +642,7 @@ private fun PluginOnlineDetailDialog(
 
                 Button(
                     onClick = onInstall,
-                    enabled = !isInstalling,
+                    enabled = !isBusy,
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     if (isInstalling) {

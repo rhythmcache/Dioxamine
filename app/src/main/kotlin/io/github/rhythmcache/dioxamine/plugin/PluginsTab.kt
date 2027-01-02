@@ -99,30 +99,13 @@ private fun PluginsTabRoute(
             repo = repo,
             permissionGate = permissionGate,
             permissionStore = permissionStore,
-            updatingPluginIdsFlow = opsVm.updatingPluginIds,
+            busyPluginOpsFlow = opsVm.busyPluginOps,
+            isInstallingZipFlow = opsVm.isInstallingZip,
         )
         true
     }
 
     val uiState by tabVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
-
-    LaunchedEffect(opsVm) {
-        opsVm.toastEvents.collect { event ->
-            val (message, duration) = when (event) {
-                is PluginOperationToast.InstallSuccess ->
-                    context.getString(R.string.plugins_msg_installed, event.name) to Toast.LENGTH_LONG
-                is PluginOperationToast.UpdateSuccess ->
-                    context.getString(R.string.plugins_msg_updated, event.name, event.version) to Toast.LENGTH_LONG
-                is PluginOperationToast.UpdateRejected ->
-                    context.getString(R.string.plugins_msg_rejected) to Toast.LENGTH_LONG
-                is PluginOperationToast.InstallError ->
-                    context.getString(R.string.plugins_msg_error, event.message) to Toast.LENGTH_LONG
-                is PluginOperationToast.Uninstalled ->
-                    context.getString(R.string.plugin_msg_uninstalled, event.name) to Toast.LENGTH_SHORT
-            }
-            Toast.makeText(context, message, duration).show()
-        }
-    }
 
     val pickZipLauncher =
         rememberLauncherForActivityResult(
@@ -221,7 +204,7 @@ private fun PluginsBrowseRoute(
         browseVm.bind(
             appContext = context.applicationContext,
             repo = repo,
-            installingPluginIdsFlow = opsVm.installingPluginIds,
+            busyPluginOpsFlow = opsVm.busyPluginOps,
         )
         true
     }

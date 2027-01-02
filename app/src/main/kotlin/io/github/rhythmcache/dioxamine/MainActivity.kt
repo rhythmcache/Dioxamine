@@ -136,6 +136,7 @@ fun DioxamineApp(keyDir: File) {
     })
     val fastbootVm: FastbootViewModel = viewModel()
     val scrcpyVm: ScrcpyViewModel = viewModel()
+    val pluginOpsVm: io.github.rhythmcache.dioxamine.plugin.PluginOperationsViewModel = viewModel()
 
     val coroutineScope = rememberCoroutineScope()
     val pluginRepo = remember { io.github.rhythmcache.dioxamine.plugin.PluginRepository(context.applicationContext, coroutineScope) }
@@ -156,6 +157,24 @@ fun DioxamineApp(keyDir: File) {
 
     LaunchedEffect(adbConnectedCount, fastbootConnectedCount) {
         DioxForegroundService.updateDeviceCounts(context, adbConnectedCount, fastbootConnectedCount)
+    }
+
+    LaunchedEffect(pluginOpsVm) {
+        pluginOpsVm.toastEvents.collect { event ->
+            val (message, duration) = when (event) {
+                is io.github.rhythmcache.dioxamine.plugin.PluginOperationToast.InstallSuccess ->
+                    context.getString(R.string.plugins_msg_installed, event.name) to Toast.LENGTH_LONG
+                is io.github.rhythmcache.dioxamine.plugin.PluginOperationToast.UpdateSuccess ->
+                    context.getString(R.string.plugins_msg_updated, event.name, event.version) to Toast.LENGTH_LONG
+                is io.github.rhythmcache.dioxamine.plugin.PluginOperationToast.UpdateRejected ->
+                    context.getString(R.string.plugins_msg_rejected) to Toast.LENGTH_LONG
+                is io.github.rhythmcache.dioxamine.plugin.PluginOperationToast.InstallError ->
+                    context.getString(R.string.plugins_msg_error, event.message) to Toast.LENGTH_LONG
+                is io.github.rhythmcache.dioxamine.plugin.PluginOperationToast.Uninstalled ->
+                    context.getString(R.string.plugin_msg_uninstalled, event.name) to Toast.LENGTH_SHORT
+            }
+            Toast.makeText(context, message, duration).show()
+        }
     }
 
     var isScrcpyFullScreen by remember { mutableStateOf(false) }

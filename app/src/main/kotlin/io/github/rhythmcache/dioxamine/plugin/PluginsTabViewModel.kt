@@ -142,10 +142,12 @@ class PluginsTabViewModel internal constructor(
     private var boundRepo: PluginRepository? = null
     private var boundPermissionGate: PluginPermissionGate? = null
     private var boundPermissionStore: PluginPermissionStore? = null
-    private var boundUpdatingIdsFlow: StateFlow<Set<String>>? = null
+    private var boundBusyOpsFlow: StateFlow<Map<String, PluginBusyOperation>>? = null
+    private var boundIsInstallingZipFlow: StateFlow<Boolean>? = null
     private var boundAppContext: Context? = null
     private var repoObserversJob: Job? = null
-    private var updatingObserverJob: Job? = null
+    private var busyOpsObserverJob: Job? = null
+    private var zipInstallObserverJob: Job? = null
     private var dirSizeJob: Job? = null
 
     fun bind(
@@ -153,15 +155,18 @@ class PluginsTabViewModel internal constructor(
         repo: PluginRepository,
         permissionGate: PluginPermissionGate?,
         permissionStore: PluginPermissionStore? = null,
-        updatingPluginIdsFlow: StateFlow<Set<String>>? = null,
+        busyPluginOpsFlow: StateFlow<Map<String, PluginBusyOperation>>? = null,
+        isInstallingZipFlow: StateFlow<Boolean>? = null,
     ) {
         val context = appContext?.applicationContext
         val repoChanged = boundRepo !== repo
-        val updatingFlowChanged = boundUpdatingIdsFlow !== updatingPluginIdsFlow
+        val busyOpsChanged = boundBusyOpsFlow !== busyPluginOpsFlow
+        val zipFlowChanged = boundIsInstallingZipFlow !== isInstallingZipFlow
         boundRepo = repo
         boundPermissionGate = permissionGate
         boundPermissionStore = permissionStore
-        boundUpdatingIdsFlow = updatingPluginIdsFlow
+        boundBusyOpsFlow = busyPluginOpsFlow
+        boundIsInstallingZipFlow = isInstallingZipFlow
         boundAppContext = context
 
         if (_uiState.value.pluginsDir == null && context != null) {
@@ -193,12 +198,22 @@ class PluginsTabViewModel internal constructor(
             }
         }
 
-        if (updatingFlowChanged && updatingPluginIdsFlow != null) {
-            _uiState.update { it.copy(updatingPluginIds = updatingPluginIdsFlow.value) }
-            updatingObserverJob?.cancel()
-            updatingObserverJob = vmScope.launch(mainDispatcher) {
-                updatingPluginIdsFlow.collect { ids ->
-                    _uiState.update { it.copy(updatingPluginIds = ids) }
+        if (busyOpsChanged && busyPluginOpsFlow != null) {
+            _uiState.update { it.copy(busyPluginOps = busyPluginOpsFlow.value) }
+            busyOpsObserverJob?.cancel()
+            busyOpsObserverJob = vmScope.launch(mainDispatcher) {
+                busyPluginOpsFlow.collect { ops ->
+                    _uiState.update { it.copy(busyPluginOps = ops) }
+                }
+            }
+        }
+
+        if (zipFlowChanged && isInstallingZipFlow != null) {
+            _uiState.update { it.copy(isInstallingZip = isInstallingZipFlow.value) }
+            zipInstallObserverJob?.cancel()
+            zipInstallObserverJob = vmScope.launch(mainDispatcher) {
+                isInstallingZipFlow.collect { installing ->
+                    _uiState.update { it.copy(isInstallingZip = installing) }
                 }
             }
         }

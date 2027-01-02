@@ -2,6 +2,7 @@ package io.github.rhythmcache.dioxamine.plugin
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.net.Uri
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -11,13 +12,26 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 class PluginOperationsViewModelTest {
+
+    private class FakeOperationsRepo : PluginOperationsRepository {
+        override suspend fun install(zipUri: Uri): PluginInstallResult = PluginInstallResult.Error("unused")
+        override suspend fun installFromZipFile(file: File): PluginInstallResult = PluginInstallResult.Error("unused")
+        override suspend fun downloadAndInstallUpdate(
+            manifest: PluginManifest,
+            updateInfo: PluginUpdateInfo,
+        ): PluginInstallResult = PluginInstallResult.Error("unused")
+
+        override suspend fun uninstall(pluginId: String): Boolean = true
+    }
 
     private class FakeOperationsBridge : PluginOperationsBridge {
         var zipInstallCalls = 0
@@ -30,13 +44,13 @@ class PluginOperationsViewModelTest {
         var onlineGate: CompletableDeferred<PluginInstallResult>? = null
         var uninstallResult = true
 
-        override suspend fun installZipUri(repoToken: Any, uri: Any): PluginInstallResult {
+        override suspend fun installZipUri(repo: PluginOperationsRepository, uri: Uri): PluginInstallResult {
             zipInstallCalls++
             return zipGate?.await() ?: PluginInstallResult.Error("unused")
         }
 
         override suspend fun downloadAndInstallUpdate(
-            repoToken: Any,
+            repo: PluginOperationsRepository,
             manifest: PluginManifest,
             updateInfo: PluginUpdateInfo,
         ): PluginInstallResult {
@@ -46,14 +60,14 @@ class PluginOperationsViewModelTest {
 
         override suspend fun downloadAndInstallOnlinePlugin(
             appContext: Context?,
-            repoToken: Any,
+            repo: PluginOperationsRepository,
             plugin: PluginIndexItem,
         ): PluginInstallResult {
             onlineInstallCalls++
             return onlineGate?.await() ?: PluginInstallResult.Error("unused")
         }
 
-        override suspend fun uninstall(repoToken: Any, pluginId: String): Boolean {
+        override suspend fun uninstall(repo: PluginOperationsRepository, pluginId: String): Boolean {
             uninstallCalls++
             return uninstallResult
         }
@@ -85,51 +99,89 @@ class PluginOperationsViewModelTest {
     )
 
     @Test
-    fun updateAndOnlineInstall_trackInFlightIds_guardDuplicates_andEmitToasts() = runBlocking {
+    fun update_blocksUninstall_andOnlineInstall_whileInFlight() = runBlocking {
         val (scope, disp) = testScope()
         try {
             val bridge = FakeOperationsBridge()
             val updateGate = CompletableDeferred<PluginInstallResult>()
-            val onlineGate = CompletableDeferred<PluginInstallResult>()
             bridge.updateGate = updateGate
-            bridge.onlineGate = onlineGate
 
             val vm = PluginOperationsViewModel(bridge = bridge, scopeOverride = scope, mainDispatcher = disp)
-            val repo = Any()
+            val repo = FakeOperationsRepo()
             val manifest = sampleManifest()
             val updateInfo = PluginUpdateInfo(id = manifest.id, version = "2.0", versionCode = 2, download = "https://example.com/u.zip")
-            val indexItem = PluginIndexItem(id = "plug.b", name = "Plug B", version = "1.0", versionCode = 1, download = "https://example.com/b.zip")
 
             vm.updatePlugin(repo, manifest, updateInfo)
-            vm.installOnlinePlugin(FakeContext, repo, indexItem)
+            assertEquals(PluginBusyOperation.UPDATE, vm.busyPluginOps.value[manifest.id])
+
+            vm.uninstallPlugin(FakeContext, null, null, repo, manifest)
+            vm.updatePlugin(repo, manifest, updateInfo)
 
             val started = CountDownLatch(1)
             disp.executor.execute { started.countDown() }
             started.await(2, TimeUnit.SECONDS)
 
-            assertTrue(manifest.id in vm.updatingPluginIds.value)
-            assertTrue(indexItem.id in vm.installingPluginIds.value)
-
-            vm.updatePlugin(repo, manifest, updateInfo)
-            vm.installOnlinePlugin(FakeContext, repo, indexItem)
             assertEquals(1, bridge.updateCalls)
-            assertEquals(1, bridge.onlineInstallCalls)
+            assertEquals(0, bridge.uninstallCalls)
 
             updateGate.complete(PluginInstallResult.Updated(manifest, manifest.copy(version = "2.0", versionCode = 2)))
             assertEquals(PluginOperationToast.UpdateSuccess("Plugin A", "2.0"), vm.toastEvents.first())
-
-            onlineGate.complete(PluginInstallResult.Installed(sampleManifest("plug.b").copy(name = "Plug B")))
-            assertEquals(PluginOperationToast.InstallSuccess("Plug B"), vm.toastEvents.first())
 
             val done = CountDownLatch(1)
             disp.executor.execute { done.countDown() }
             done.await(2, TimeUnit.SECONDS)
 
-            assertFalse(manifest.id in vm.updatingPluginIds.value)
-            assertFalse(indexItem.id in vm.installingPluginIds.value)
+            assertNull(vm.busyPluginOps.value[manifest.id])
         } finally {
             scope.cancel()
             disp.close()
+        }
+    }
+
+    @Test
+    fun operationsFinish_afterTabAndBrowseViewModelsAreCleared() = runBlocking {
+        val (opsScope, opsDisp) = testScope()
+        val (tabScope, tabDisp) = testScope()
+        val (browseScope, browseDisp) = testScope()
+        try {
+            val bridge = FakeOperationsBridge()
+            val onlineGate = CompletableDeferred<PluginInstallResult>()
+            bridge.onlineGate = onlineGate
+
+            val opsVm = PluginOperationsViewModel(bridge = bridge, scopeOverride = opsScope, mainDispatcher = opsDisp)
+            val tabVm = PluginsTabViewModel(scopeOverride = tabScope, mainDispatcher = tabDisp, ioDispatcher = tabDisp)
+            val browseVm = PluginsBrowseViewModel(scopeOverride = browseScope, mainDispatcher = browseDisp, ioDispatcher = browseDisp)
+
+            val repo = FakeOperationsRepo()
+            val item = PluginIndexItem(id = "plug.b", name = "Plug B", version = "1.0", versionCode = 1, download = "https://example.com/b.zip")
+
+            opsVm.installOnlinePlugin(FakeContext, repo, item)
+            assertEquals(PluginBusyOperation.INSTALL, opsVm.busyPluginOps.value[item.id])
+
+            // Simulate user leaving Browse and Plugins tab by cancelling both screen-scoped ViewModels.
+            browseScope.cancel()
+            tabScope.cancel()
+
+            val tabBrowseCleared = CountDownLatch(1)
+            tabDisp.executor.execute { tabBrowseCleared.countDown() }
+            tabBrowseCleared.await(2, TimeUnit.SECONDS)
+
+            // Activity-scoped operation completes after tab & browse VMs are gone.
+            onlineGate.complete(PluginInstallResult.Installed(sampleManifest("plug.b").copy(name = "Plug B")))
+            assertEquals(PluginOperationToast.InstallSuccess("Plug B"), opsVm.toastEvents.first())
+
+            val done = CountDownLatch(1)
+            opsDisp.executor.execute { done.countDown() }
+            done.await(2, TimeUnit.SECONDS)
+
+            assertFalse(item.id in opsVm.busyPluginOps.value)
+            assertTrue(tabVm.uiState.value.installedPlugins.isEmpty())
+            assertTrue(browseVm.uiState.value.installedPlugins.isEmpty())
+        } finally {
+            opsScope.cancel()
+            opsDisp.close()
+            tabDisp.close()
+            browseDisp.close()
         }
     }
 }

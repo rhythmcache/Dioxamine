@@ -63,22 +63,22 @@ class PluginsBrowseViewModel internal constructor(
     val toastEvents: Flow<PluginsBrowseToast> = _toastEvents.receiveAsFlow()
 
     private var boundRepo: PluginRepository? = null
-    private var boundInstallingIdsFlow: StateFlow<Set<String>>? = null
+    private var boundBusyOpsFlow: StateFlow<Map<String, PluginBusyOperation>>? = null
     private var boundAppContext: Context? = null
     private var repoObserverJob: Job? = null
-    private var installingObserverJob: Job? = null
+    private var busyOpsObserverJob: Job? = null
     private var initialized = false
 
     fun bind(
         appContext: Context?,
         repo: PluginRepository,
-        installingPluginIdsFlow: StateFlow<Set<String>>? = null,
+        busyPluginOpsFlow: StateFlow<Map<String, PluginBusyOperation>>? = null,
     ) {
         val context = appContext?.applicationContext
         val repoChanged = boundRepo !== repo
-        val installingFlowChanged = boundInstallingIdsFlow !== installingPluginIdsFlow
+        val busyFlowChanged = boundBusyOpsFlow !== busyPluginOpsFlow
         boundRepo = repo
-        boundInstallingIdsFlow = installingPluginIdsFlow
+        boundBusyOpsFlow = busyPluginOpsFlow
         boundAppContext = context
 
         if (repoChanged) {
@@ -92,12 +92,12 @@ class PluginsBrowseViewModel internal constructor(
             }
         }
 
-        if (installingFlowChanged && installingPluginIdsFlow != null) {
-            _uiState.update { it.copy(installingPluginIds = installingPluginIdsFlow.value) }
-            installingObserverJob?.cancel()
-            installingObserverJob = vmScope.launch(mainDispatcher) {
-                installingPluginIdsFlow.collect { ids ->
-                    _uiState.update { it.copy(installingPluginIds = ids) }
+        if (busyFlowChanged && busyPluginOpsFlow != null) {
+            _uiState.update { it.copy(busyPluginOps = busyPluginOpsFlow.value) }
+            busyOpsObserverJob?.cancel()
+            busyOpsObserverJob = vmScope.launch(mainDispatcher) {
+                busyPluginOpsFlow.collect { ops ->
+                    _uiState.update { it.copy(busyPluginOps = ops) }
                 }
             }
         }

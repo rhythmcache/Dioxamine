@@ -277,6 +277,7 @@ internal fun PluginInstalledContent(
                                                 actions.onShowPermissionsDialog(manifest)
                                             },
                                         )
+                                        val isPluginBusy = manifest.id in state.busyPluginOps
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
@@ -291,6 +292,7 @@ internal fun PluginInstalledContent(
                                                     tint = MaterialTheme.colorScheme.error,
                                                 )
                                             },
+                                            enabled = !isPluginBusy,
                                             onClick = {
                                                 menuExpanded = false
                                                 actions.onShowUninstallConfirm(manifest)
@@ -356,10 +358,11 @@ internal fun PluginInstalledContent(
                                             }
                                         }
 
-                                        val isUpdating = manifest.id in state.updatingPluginIds
+                                        val busyOp = state.busyPluginOps[manifest.id]
+                                        val isUpdating = busyOp == PluginBusyOperation.UPDATE
                                         Button(
                                         onClick = { actions.onUpdatePlugin(manifest, updateInfo) },
-                                        enabled = !isUpdating,
+                                        enabled = busyOp == null,
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                         modifier = Modifier.height(34.dp),
                                         shape = RoundedCornerShape(8.dp),
@@ -398,16 +401,27 @@ internal fun PluginInstalledContent(
     }
 
                         FloatingActionButton(
-                            onClick = { actions.onPickZipClick() },
+                            onClick = {
+                                if (!state.isInstallingZip) {
+                                    actions.onPickZipClick()
+                                }
+                            },
                             modifier =
                                 Modifier
                                     .align(Alignment.BottomEnd)
                                     .padding(16.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = stringResource(R.string.plugins_cd_install),
-                            )
+                            if (state.isInstallingZip) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Add,
+                                    contentDescription = stringResource(R.string.plugins_cd_install),
+                                )
+                            }
                         }
                     }
 
@@ -603,6 +617,7 @@ internal fun PluginInstalledContent(
             },
             confirmButton = {
                 TextButton(
+                    enabled = manifest.id !in state.busyPluginOps,
                     onClick = { actions.onConfirmUninstall(manifest) },
                 ) {
                     Text(

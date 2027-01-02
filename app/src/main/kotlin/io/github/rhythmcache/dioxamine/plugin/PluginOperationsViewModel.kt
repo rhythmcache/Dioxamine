@@ -16,6 +16,12 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class PluginBusyOperation {
+    INSTALL,
+    UPDATE,
+    UNINSTALL,
+}
+
 sealed interface PluginOperationToast {
     data class InstallSuccess(val name: String) : PluginOperationToast
     data class UpdateSuccess(val name: String, val version: String) : PluginOperationToast
@@ -25,20 +31,20 @@ sealed interface PluginOperationToast {
 }
 
 internal interface PluginOperationsBridge {
-    suspend fun installZipUri(repoToken: Any, uri: Any): PluginInstallResult
+    suspend fun installZipUri(repo: PluginOperationsRepository, uri: Uri): PluginInstallResult
     suspend fun downloadAndInstallUpdate(
-        repoToken: Any,
+        repo: PluginOperationsRepository,
         manifest: PluginManifest,
         updateInfo: PluginUpdateInfo,
     ): PluginInstallResult
 
     suspend fun downloadAndInstallOnlinePlugin(
         appContext: Context?,
-        repoToken: Any,
+        repo: PluginOperationsRepository,
         plugin: PluginIndexItem,
     ): PluginInstallResult
 
-    suspend fun uninstall(repoToken: Any, pluginId: String): Boolean
+    suspend fun uninstall(repo: PluginOperationsRepository, pluginId: String): Boolean
     fun resetPluginPermissions(
         appContext: Context?,
         permissionStore: PluginPermissionStore?,
@@ -59,26 +65,26 @@ private object DefaultPluginOperationsBridge : PluginOperationsBridge {
         return PluginPermissionStore(ctx.applicationContext)
     }
 
-    override suspend fun installZipUri(repoToken: Any, uri: Any): PluginInstallResult =
-        (repoToken as PluginRepository).install(uri as Uri)
+    override suspend fun installZipUri(repo: PluginOperationsRepository, uri: Uri): PluginInstallResult =
+        repo.install(uri)
 
     override suspend fun downloadAndInstallUpdate(
-        repoToken: Any,
+        repo: PluginOperationsRepository,
         manifest: PluginManifest,
         updateInfo: PluginUpdateInfo,
-    ): PluginInstallResult = (repoToken as PluginRepository).downloadAndInstallUpdate(manifest, updateInfo)
+    ): PluginInstallResult = repo.downloadAndInstallUpdate(manifest, updateInfo)
 
     override suspend fun downloadAndInstallOnlinePlugin(
         appContext: Context?,
-        repoToken: Any,
+        repo: PluginOperationsRepository,
         plugin: PluginIndexItem,
     ): PluginInstallResult {
         val ctx = requireNotNull(appContext) { "Application context is required to download plugin" }
-        return downloadAndInstallPlugin(ctx.applicationContext, repoToken as PluginRepository, plugin)
+        return downloadAndInstallPlugin(ctx.applicationContext, repo as PluginRepository, plugin)
     }
 
-    override suspend fun uninstall(repoToken: Any, pluginId: String): Boolean =
-        (repoToken as PluginRepository).uninstall(pluginId)
+    override suspend fun uninstall(repo: PluginOperationsRepository, pluginId: String): Boolean =
+        repo.uninstall(pluginId)
 
     override fun resetPluginPermissions(
         appContext: Context?,
@@ -106,65 +112,71 @@ class PluginOperationsViewModel internal constructor(
     private val vmScope: CoroutineScope
         get() = scopeOverride ?: viewModelScope
 
-    private val _updatingPluginIds = MutableStateFlow<Set<String>>(emptySet())
-    val updatingPluginIds: StateFlow<Set<String>> = _updatingPluginIds.asStateFlow()
+    private val _busyPluginOps = MutableStateFlow<Map<String, PluginBusyOperation>>(emptyMap())
+    val busyPluginOps: StateFlow<Map<String, PluginBusyOperation>> = _busyPluginOps.asStateFlow()
 
-    private val _installingPluginIds = MutableStateFlow<Set<String>>(emptySet())
-    val installingPluginIds: StateFlow<Set<String>> = _installingPluginIds.asStateFlow()
+    private val _isInstallingZip = MutableStateFlow(false)
+    val isInstallingZip: StateFlow<Boolean> = _isInstallingZip.asStateFlow()
 
     private val _toastEvents = Channel<PluginOperationToast>(Channel.BUFFERED)
     val toastEvents: Flow<PluginOperationToast> = _toastEvents.receiveAsFlow()
 
-    private var isInstallingZip = false
-    private val uninstallingPluginIds = mutableSetOf<String>()
-
-    fun installZipUri(repo: Any, uri: Any) {
-        if (isInstallingZip) return
-        isInstallingZip = true
+    internal fun installZipUri(repo: PluginOperationsRepository, uri: Uri) {
+        if (_isInstallingZip.value) return
+        _isInstallingZip.value = true
         vmScope.launch(mainDispatcher) {
             try {
                 val result = bridge.installZipUri(repo, uri)
                 emitInstallToast(result)
             } finally {
-                isInstallingZip = false
+                _isInstallingZip.value = false
             }
         }
     }
 
-    fun updatePlugin(repo: Any, manifest: PluginManifest, updateInfo: PluginUpdateInfo) {
-        if (manifest.id in _updatingPluginIds.value) return
+    internal fun updatePlugin(
+        repo: PluginOperationsRepository,
+        manifest: PluginManifest,
+        updateInfo: PluginUpdateInfo,
+    ) {
+        if (manifest.id in _busyPluginOps.value) return
+        _busyPluginOps.update { it + (manifest.id to PluginBusyOperation.UPDATE) }
         vmScope.launch(mainDispatcher) {
-            _updatingPluginIds.update { it + manifest.id }
             try {
                 val result = bridge.downloadAndInstallUpdate(repo, manifest, updateInfo)
                 emitInstallToast(result)
             } finally {
-                _updatingPluginIds.update { it - manifest.id }
+                _busyPluginOps.update { it - manifest.id }
             }
         }
     }
 
-    fun installOnlinePlugin(appContext: Context?, repo: Any, plugin: PluginIndexItem) {
-        if (plugin.id in _installingPluginIds.value) return
+    internal fun installOnlinePlugin(
+        appContext: Context?,
+        repo: PluginOperationsRepository,
+        plugin: PluginIndexItem,
+    ) {
+        if (plugin.id in _busyPluginOps.value) return
+        _busyPluginOps.update { it + (plugin.id to PluginBusyOperation.INSTALL) }
         vmScope.launch(mainDispatcher) {
-            _installingPluginIds.update { it + plugin.id }
             try {
                 val result = bridge.downloadAndInstallOnlinePlugin(appContext, repo, plugin)
                 emitInstallToast(result)
             } finally {
-                _installingPluginIds.update { it - plugin.id }
+                _busyPluginOps.update { it - plugin.id }
             }
         }
     }
 
-    fun uninstallPlugin(
+    internal fun uninstallPlugin(
         appContext: Context?,
         permissionStore: PluginPermissionStore?,
         permissionGate: PluginPermissionGate?,
-        repo: Any,
+        repo: PluginOperationsRepository,
         manifest: PluginManifest,
     ) {
-        if (!uninstallingPluginIds.add(manifest.id)) return
+        if (manifest.id in _busyPluginOps.value) return
+        _busyPluginOps.update { it + (manifest.id to PluginBusyOperation.UNINSTALL) }
         vmScope.launch(mainDispatcher) {
             try {
                 val success = bridge.uninstall(repo, manifest.id)
@@ -173,7 +185,7 @@ class PluginOperationsViewModel internal constructor(
                     _toastEvents.send(PluginOperationToast.Uninstalled(manifest.name))
                 }
             } finally {
-                uninstallingPluginIds.remove(manifest.id)
+                _busyPluginOps.update { it - manifest.id }
             }
         }
     }

@@ -20,10 +20,20 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+internal interface PluginOperationsRepository {
+    suspend fun install(zipUri: Uri): PluginInstallResult
+    suspend fun installFromZipFile(file: File): PluginInstallResult
+    suspend fun downloadAndInstallUpdate(
+        manifest: PluginManifest,
+        updateInfo: PluginUpdateInfo,
+    ): PluginInstallResult
+    suspend fun uninstall(pluginId: String): Boolean
+}
+
 class PluginRepository(
     private val context: Context,
     scope: CoroutineScope,
-) {
+) : PluginOperationsRepository {
     companion object {
         private const val TAG = "PluginRepository"
     }
@@ -35,6 +45,7 @@ class PluginRepository(
     private val _availableUpdates = MutableStateFlow<Map<String, PluginUpdateInfo>>(emptyMap())
     val availableUpdates: StateFlow<Map<String, PluginUpdateInfo>> = _availableUpdates.asStateFlow()
     private val checkUpdatesMutex = Mutex()
+    private val opsMutex = Mutex()
 
     init {
         scope.launch {
@@ -128,55 +139,60 @@ class PluginRepository(
             }
         }
 
-    suspend fun downloadAndInstallUpdate(
+    override suspend fun downloadAndInstallUpdate(
         manifest: PluginManifest,
         updateInfo: PluginUpdateInfo,
     ): PluginInstallResult =
-        withContext(Dispatchers.IO) {
-            val tempZip = File(context.cacheDir, "plugin_update_${manifest.id}_${UUID.randomUUID()}.zip")
-            try {
-                val downloaded = PluginUpdateChecker.downloadFile(updateInfo.download, tempZip)
-                if (!downloaded || !tempZip.exists() || tempZip.length() == 0L) {
-                    return@withContext PluginInstallResult.Error(
-                        context.getString(R.string.plugin_msg_download_failed),
-                    )
-                }
-                val result = installer.installFromZipFile(tempZip)
-                if (result is PluginInstallResult.Installed || result is PluginInstallResult.Updated) {
-                    refresh()
-                }
-                result
-            } finally {
-                if (tempZip.exists()) {
-                    tempZip.delete()
+        opsMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val tempZip = File(context.cacheDir, "plugin_update_${manifest.id}_${UUID.randomUUID()}.zip")
+                try {
+                    val downloaded = PluginUpdateChecker.downloadFile(updateInfo.download, tempZip)
+                    if (!downloaded || !tempZip.exists() || tempZip.length() == 0L) {
+                        return@withContext PluginInstallResult.Error(
+                            context.getString(R.string.plugin_msg_download_failed),
+                        )
+                    }
+                    val result = installer.installFromZipFile(tempZip)
+                    if (result is PluginInstallResult.Installed || result is PluginInstallResult.Updated) {
+                        refresh()
+                    }
+                    result
+                } finally {
+                    if (tempZip.exists()) {
+                        tempZip.delete()
+                    }
                 }
             }
         }
 
-    suspend fun install(zipUri: Uri): PluginInstallResult {
-        val result = installer.installFromZip(zipUri)
-        if (result is PluginInstallResult.Installed || result is PluginInstallResult.Updated) {
-            refresh()
+    override suspend fun install(zipUri: Uri): PluginInstallResult =
+        opsMutex.withLock {
+            val result = installer.installFromZip(zipUri)
+            if (result is PluginInstallResult.Installed || result is PluginInstallResult.Updated) {
+                refresh()
+            }
+            result
         }
-        return result
-    }
 
-    suspend fun installFromZipFile(file: File): PluginInstallResult {
-        val result = installer.installFromZipFile(file)
-        if (result is PluginInstallResult.Installed || result is PluginInstallResult.Updated) {
-            refresh()
+    override suspend fun installFromZipFile(file: File): PluginInstallResult =
+        opsMutex.withLock {
+            val result = installer.installFromZipFile(file)
+            if (result is PluginInstallResult.Installed || result is PluginInstallResult.Updated) {
+                refresh()
+            }
+            result
         }
-        return result
-    }
 
-    suspend fun uninstall(pluginId: String): Boolean {
-        val deleted = installer.uninstall(pluginId)
-        if (deleted) {
-            PluginPermissionStore(context).resetPlugin(pluginId)
-            refresh()
+    override suspend fun uninstall(pluginId: String): Boolean =
+        opsMutex.withLock {
+            val deleted = installer.uninstall(pluginId)
+            if (deleted) {
+                PluginPermissionStore(context).resetPlugin(pluginId)
+                refresh()
+            }
+            deleted
         }
-        return deleted
-    }
 
     fun pluginDir(pluginId: String): File = File(File(context.filesDir, "plugins"), pluginId)
 }
