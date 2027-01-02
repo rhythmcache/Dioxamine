@@ -143,25 +143,25 @@ class PluginRepository(
         manifest: PluginManifest,
         updateInfo: PluginUpdateInfo,
     ): PluginInstallResult =
-        opsMutex.withLock {
-            withContext(Dispatchers.IO) {
-                val tempZip = File(context.cacheDir, "plugin_update_${manifest.id}_${UUID.randomUUID()}.zip")
-                try {
-                    val downloaded = PluginUpdateChecker.downloadFile(updateInfo.download, tempZip)
-                    if (!downloaded || !tempZip.exists() || tempZip.length() == 0L) {
-                        return@withContext PluginInstallResult.Error(
-                            context.getString(R.string.plugin_msg_download_failed),
-                        )
-                    }
+        withContext(Dispatchers.IO) {
+            val tempZip = File(context.cacheDir, "plugin_update_${manifest.id}_${UUID.randomUUID()}.zip")
+            try {
+                val downloaded = PluginUpdateChecker.downloadFile(updateInfo.download, tempZip)
+                if (!downloaded || !tempZip.exists() || tempZip.length() == 0L) {
+                    return@withContext PluginInstallResult.Error(
+                        context.getString(R.string.plugin_msg_download_failed),
+                    )
+                }
+                opsMutex.withLock {
                     val result = installer.installFromZipFile(tempZip)
                     if (result is PluginInstallResult.Installed || result is PluginInstallResult.Updated) {
                         refresh()
                     }
                     result
-                } finally {
-                    if (tempZip.exists()) {
-                        tempZip.delete()
-                    }
+                }
+            } finally {
+                if (tempZip.exists()) {
+                    tempZip.delete()
                 }
             }
         }
