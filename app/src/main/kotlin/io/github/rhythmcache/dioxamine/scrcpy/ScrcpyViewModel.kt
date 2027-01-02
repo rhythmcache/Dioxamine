@@ -449,7 +449,9 @@ class ScrcpyViewModel internal constructor(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    AppLogger.e("SCRCPY_CLIENT", "Failed to save screenshot: ${e.message}", e)
+                    runCatching {
+                        AppLogger.e("SCRCPY_CLIENT", "Failed to save screenshot: ${e.message}", e)
+                    }
                     false
                 }
                 _toastEvents.trySend(if (saved) ScrcpyToast.ScreenshotSaved else ScrcpyToast.ScreenshotFailed)

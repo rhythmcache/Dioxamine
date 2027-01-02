@@ -12,6 +12,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -204,7 +205,7 @@ class ScrcpyViewModelTest {
             )
             assertTrue(latch.await(2, java.util.concurrent.TimeUnit.SECONDS))
             assertEquals(1, recycled)
-            assertEquals(ScrcpyToast.ScreenshotSaved, vm.toastEvents.first())
+            assertEquals(ScrcpyToast.ScreenshotSaved, withTimeout(2000) { vm.toastEvents.first() })
 
             val failLatch = java.util.concurrent.CountDownLatch(1)
             vm.saveScreenshotInternal(
@@ -216,7 +217,7 @@ class ScrcpyViewModelTest {
             )
             assertTrue(failLatch.await(2, java.util.concurrent.TimeUnit.SECONDS))
             assertEquals(2, recycled)
-            assertEquals(ScrcpyToast.ScreenshotFailed, vm.toastEvents.first())
+            assertEquals(ScrcpyToast.ScreenshotFailed, withTimeout(2000) { vm.toastEvents.first() })
         } finally {
             scope.cancel()
             ioDisp.close()
