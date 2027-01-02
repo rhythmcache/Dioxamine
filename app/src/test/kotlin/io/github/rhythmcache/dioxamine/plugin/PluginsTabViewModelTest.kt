@@ -101,6 +101,7 @@ class PluginsTabViewModelTest {
     }
 
     private fun sampleManifest(id: String = "plug.a") = PluginManifest(
+        schemaVersion = 1,
         id = id,
         name = "Plugin A",
         version = "1.0",
