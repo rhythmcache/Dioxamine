@@ -22,14 +22,6 @@ data class PluginsTabUiState(
     val permissionsDialogManifest: PluginManifest? = null,
     val permissionDialogEntries: List<PluginPermissionEntry> = emptyList(),
     val uninstallConfirmManifest: PluginManifest? = null,
-    val feedData: CachedPluginFeed? = null,
-    val isLoadingBrowse: Boolean = false,
-    val isRefreshingBrowse: Boolean = false,
-    val browseError: String? = null,
-    val browseErrorUseDefault: Boolean = false,
-    val searchQuery: String = "",
-    val selectedDetailPlugin: PluginIndexItem? = null,
-    val installingPluginIds: Set<String> = emptySet(),
 )
 
 sealed interface PluginsTabToast {
@@ -38,8 +30,6 @@ sealed interface PluginsTabToast {
     data object UpdateRejected : PluginsTabToast
     data class InstallError(val message: String) : PluginsTabToast
     data class Uninstalled(val name: String) : PluginsTabToast
-    data object BrowseRefreshed : PluginsTabToast
-    data class BrowseRefreshFailed(val message: String?) : PluginsTabToast
 }
 
 @Immutable
@@ -54,9 +44,5 @@ data class PluginsTabActions(
     val onConfirmUninstall: (PluginManifest) -> Unit,
     val onSetPermissionPolicy: (pluginId: String, permission: PluginPermission, policy: PermissionPolicy) -> Unit,
     val onResetSessionPermission: (pluginId: String, permission: PluginPermission) -> Unit,
-    val onRefreshBrowse: () -> Unit,
-    val onSearchQueryChange: (String) -> Unit,
-    val onSelectDetailPlugin: (PluginIndexItem?) -> Unit,
-    val onInstallOnlinePlugin: (PluginIndexItem) -> Unit,
     val onOpenUrl: (String) -> Unit,
 )

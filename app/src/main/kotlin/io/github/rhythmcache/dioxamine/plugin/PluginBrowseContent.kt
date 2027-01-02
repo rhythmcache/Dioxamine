@@ -40,17 +40,17 @@ import io.github.rhythmcache.dioxamine.R
 
 @Composable
 internal fun PluginBrowseContent(
-    state: PluginsTabUiState,
-    actions: PluginsTabActions,
+    state: PluginsBrowseUiState,
+    actions: PluginsBrowseActions,
     formatRelativeTime: (updatedIso: String?, fetchedAtMs: Long) -> String,
 ) {
     val installedPlugins = state.installedPlugins
     val feedData = state.feedData
-    val isLoading = state.isLoadingBrowse
-    val isRefreshing = state.isRefreshingBrowse
+    val isLoading = state.isLoading
+    val isRefreshing = state.isRefreshing
     val errorMessage = when {
-        state.browseErrorUseDefault -> stringResource(R.string.plugins_browse_empty)
-        else -> state.browseError
+        state.errorUseDefault -> stringResource(R.string.plugins_browse_empty)
+        else -> state.error
     }
     val searchQuery = state.searchQuery
     val selectedDetailPlugin = state.selectedDetailPlugin
@@ -135,7 +135,7 @@ internal fun PluginBrowseContent(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
-                    onClick = { if (!isRefreshing && !isLoading) actions.onRefreshBrowse() },
+                    onClick = { if (!isRefreshing && !isLoading) actions.onRefresh() },
                     enabled = !isRefreshing && !isLoading,
                 ) {
                     if (isRefreshing) {
@@ -220,7 +220,7 @@ internal fun PluginBrowseContent(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(16.dp))
-                    Button(onClick = { actions.onRefreshBrowse() }) {
+                    Button(onClick = { actions.onRefresh() }) {
                         Text(stringResource(R.string.btn_retry))
                     }
                 }
@@ -263,7 +263,7 @@ internal fun PluginBrowseContent(
                                 plugin = item,
                                 installed = installed,
                                 isInstalling = isInstalling,
-                                onInstall = { actions.onInstallOnlinePlugin(item) },
+                                onInstall = { actions.onInstallPlugin(item) },
                                 onClick = { actions.onSelectDetailPlugin(item) },
                             )
                         }
@@ -281,7 +281,7 @@ internal fun PluginBrowseContent(
             plugin = plugin,
             installed = installed,
             isInstalling = isInstalling,
-            onInstall = { actions.onInstallOnlinePlugin(plugin) },
+            onInstall = { actions.onInstallPlugin(plugin) },
             onOpenUrl = actions.onOpenUrl,
             onDismiss = { actions.onSelectDetailPlugin(null) },
         )

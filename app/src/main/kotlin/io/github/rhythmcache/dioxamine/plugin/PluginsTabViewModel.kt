@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,15 +31,23 @@ internal interface PluginsTabBridge {
     ): PluginInstallResult
 
     suspend fun uninstall(repo: PluginRepository, pluginId: String): Boolean
-    fun resetPluginPermissions(appContext: Context?, permissionGate: PluginPermissionGate?, pluginId: String)
+    fun resetPluginPermissions(
+        appContext: Context?,
+        permissionStore: PluginPermissionStore?,
+        permissionGate: PluginPermissionGate?,
+        pluginId: String,
+    )
+
     fun readPermissionEntries(
         appContext: Context?,
+        permissionStore: PluginPermissionStore?,
         permissionGate: PluginPermissionGate?,
         manifest: PluginManifest,
     ): List<PluginPermissionEntry>
 
     fun setPermissionPolicy(
         appContext: Context?,
+        permissionStore: PluginPermissionStore?,
         permissionGate: PluginPermissionGate?,
         pluginId: String,
         permission: PluginPermission,
@@ -52,18 +59,15 @@ internal interface PluginsTabBridge {
         pluginId: String,
         permission: PluginPermission,
     )
-
-    fun loadOnlineCache(appContext: Context?): CachedPluginFeed?
-    suspend fun fetchOnlineFeed(appContext: Context?): Result<CachedPluginFeed>
-    suspend fun downloadAndInstallOnlinePlugin(
-        appContext: Context?,
-        repo: PluginRepository,
-        plugin: PluginIndexItem,
-    ): PluginInstallResult
 }
 
 private object DefaultPluginsTabBridge : PluginsTabBridge {
-    private fun resolveStore(appContext: Context?, permissionGate: PluginPermissionGate?): PluginPermissionStore {
+    private fun resolveStore(
+        appContext: Context?,
+        permissionStore: PluginPermissionStore?,
+        permissionGate: PluginPermissionGate?,
+    ): PluginPermissionStore {
+        permissionStore?.let { return it }
         permissionGate?.store?.let { return it }
         val ctx = requireNotNull(appContext) { "Application context is required for PluginPermissionStore" }
         return PluginPermissionStore(ctx.applicationContext)
@@ -94,17 +98,23 @@ private object DefaultPluginsTabBridge : PluginsTabBridge {
     override suspend fun uninstall(repo: PluginRepository, pluginId: String): Boolean =
         repo.uninstall(pluginId)
 
-    override fun resetPluginPermissions(appContext: Context?, permissionGate: PluginPermissionGate?, pluginId: String) {
-        resolveStore(appContext, permissionGate).resetPlugin(pluginId)
+    override fun resetPluginPermissions(
+        appContext: Context?,
+        permissionStore: PluginPermissionStore?,
+        permissionGate: PluginPermissionGate?,
+        pluginId: String,
+    ) {
+        resolveStore(appContext, permissionStore, permissionGate).resetPlugin(pluginId)
         permissionGate?.clearSession(pluginId)
     }
 
     override fun readPermissionEntries(
         appContext: Context?,
+        permissionStore: PluginPermissionStore?,
         permissionGate: PluginPermissionGate?,
         manifest: PluginManifest,
     ): List<PluginPermissionEntry> {
-        val store = resolveStore(appContext, permissionGate)
+        val store = resolveStore(appContext, permissionStore, permissionGate)
         return manifest.permissions.allList()
             .mapNotNull { PluginPermission.fromManifestString(it) }
             .map { perm ->
@@ -119,12 +129,13 @@ private object DefaultPluginsTabBridge : PluginsTabBridge {
 
     override fun setPermissionPolicy(
         appContext: Context?,
+        permissionStore: PluginPermissionStore?,
         permissionGate: PluginPermissionGate?,
         pluginId: String,
         permission: PluginPermission,
         policy: PermissionPolicy,
     ) {
-        resolveStore(appContext, permissionGate).setPolicy(pluginId, permission, policy)
+        resolveStore(appContext, permissionStore, permissionGate).setPolicy(pluginId, permission, policy)
         if (policy != PermissionPolicy.ASK) {
             permissionGate?.clearSessionPermission(pluginId, permission)
         }
@@ -136,25 +147,6 @@ private object DefaultPluginsTabBridge : PluginsTabBridge {
         permission: PluginPermission,
     ) {
         permissionGate?.clearSessionPermission(pluginId, permission)
-    }
-
-    override fun loadOnlineCache(appContext: Context?): CachedPluginFeed? {
-        val ctx = appContext ?: return null
-        return PluginOnlineRepositoryManager(ctx.applicationContext).loadCache()
-    }
-
-    override suspend fun fetchOnlineFeed(appContext: Context?): Result<CachedPluginFeed> {
-        val ctx = requireNotNull(appContext) { "Application context is required to fetch plugin feed" }
-        return PluginOnlineRepositoryManager(ctx.applicationContext).fetchFromNetwork()
-    }
-
-    override suspend fun downloadAndInstallOnlinePlugin(
-        appContext: Context?,
-        repo: PluginRepository,
-        plugin: PluginIndexItem,
-    ): PluginInstallResult {
-        val ctx = requireNotNull(appContext) { "Application context is required to download plugin" }
-        return downloadAndInstallPlugin(ctx.applicationContext, repo, plugin)
     }
 }
 
@@ -181,19 +173,21 @@ class PluginsTabViewModel internal constructor(
 
     private var boundRepo: PluginRepository? = null
     private var boundPermissionGate: PluginPermissionGate? = null
+    private var boundPermissionStore: PluginPermissionStore? = null
     private var boundAppContext: Context? = null
     private var repoObserversJob: Job? = null
-    private var browseInitialized = false
 
     fun bind(
         appContext: Context?,
         repo: PluginRepository,
         permissionGate: PluginPermissionGate?,
+        permissionStore: PluginPermissionStore? = null,
     ) {
         val context = appContext?.applicationContext
         val repoChanged = boundRepo !== repo
         boundRepo = repo
         boundPermissionGate = permissionGate
+        boundPermissionStore = permissionStore
         boundAppContext = context
 
         if (_uiState.value.pluginsDir == null && context != null) {
@@ -201,53 +195,26 @@ class PluginsTabViewModel internal constructor(
         }
 
         if (repoChanged) {
+            val installedFlow = bridge.installedPluginsFlow(repo)
+            val updatesFlow = bridge.availableUpdatesFlow(repo)
+            _uiState.update {
+                it.copy(
+                    installedPlugins = installedFlow.value,
+                    availableUpdates = updatesFlow.value,
+                )
+            }
             repoObserversJob?.cancel()
             repoObserversJob = vmScope.launch(mainDispatcher) {
                 launch {
-                    bridge.installedPluginsFlow(repo).collect { list ->
+                    installedFlow.collect { list ->
                         _uiState.update { it.copy(installedPlugins = list) }
                         bridge.checkForUpdates(repo)
                     }
                 }
                 launch {
-                    bridge.availableUpdatesFlow(repo).collect { updates ->
+                    updatesFlow.collect { updates ->
                         _uiState.update { it.copy(availableUpdates = updates) }
                     }
-                }
-            }
-        }
-
-        if (!browseInitialized) {
-            browseInitialized = true
-            initBrowseFeed()
-        }
-    }
-
-    private fun initBrowseFeed() {
-        vmScope.launch(mainDispatcher) {
-            val cached = bridge.loadOnlineCache(boundAppContext)
-            if (cached != null) {
-                _uiState.update { it.copy(feedData = cached) }
-            } else {
-                _uiState.update { it.copy(isLoadingBrowse = true) }
-                try {
-                    val result = bridge.fetchOnlineFeed(boundAppContext)
-                    result.fold(
-                        onSuccess = { feed ->
-                            _uiState.update {
-                                it.copy(feedData = feed, browseError = null, browseErrorUseDefault = false)
-                            }
-                        },
-                        onFailure = { err ->
-                            if (err is CancellationException) throw err
-                            val msg = err.message
-                            _uiState.update {
-                                it.copy(browseError = msg, browseErrorUseDefault = msg == null)
-                            }
-                        },
-                    )
-                } finally {
-                    _uiState.update { it.copy(isLoadingBrowse = false) }
                 }
             }
         }
@@ -267,7 +234,12 @@ class PluginsTabViewModel internal constructor(
                 it.copy(permissionsDialogManifest = null, permissionDialogEntries = emptyList())
             }
         } else {
-            val entries = bridge.readPermissionEntries(boundAppContext, boundPermissionGate, manifest)
+            val entries = bridge.readPermissionEntries(
+                boundAppContext,
+                boundPermissionStore,
+                boundPermissionGate,
+                manifest,
+            )
             _uiState.update {
                 it.copy(permissionsDialogManifest = manifest, permissionDialogEntries = entries)
             }
@@ -279,7 +251,14 @@ class PluginsTabViewModel internal constructor(
     }
 
     fun setPermissionPolicy(pluginId: String, permission: PluginPermission, policy: PermissionPolicy) {
-        bridge.setPermissionPolicy(boundAppContext, boundPermissionGate, pluginId, permission, policy)
+        bridge.setPermissionPolicy(
+            boundAppContext,
+            boundPermissionStore,
+            boundPermissionGate,
+            pluginId,
+            permission,
+            policy,
+        )
         refreshPermissionEntriesIfShowing(pluginId)
     }
 
@@ -291,7 +270,12 @@ class PluginsTabViewModel internal constructor(
     private fun refreshPermissionEntriesIfShowing(pluginId: String) {
         val showing = _uiState.value.permissionsDialogManifest ?: return
         if (showing.id != pluginId) return
-        val entries = bridge.readPermissionEntries(boundAppContext, boundPermissionGate, showing)
+        val entries = bridge.readPermissionEntries(
+            boundAppContext,
+            boundPermissionStore,
+            boundPermissionGate,
+            showing,
+        )
         _uiState.update { it.copy(permissionDialogEntries = entries) }
     }
 
@@ -322,52 +306,13 @@ class PluginsTabViewModel internal constructor(
         vmScope.launch(mainDispatcher) {
             val success = bridge.uninstall(repo, manifest.id)
             if (success) {
-                bridge.resetPluginPermissions(boundAppContext, boundPermissionGate, manifest.id)
-                _toastEvents.send(PluginsTabToast.Uninstalled(manifest.name))
-            }
-        }
-    }
-
-    fun refreshBrowse() {
-        vmScope.launch(mainDispatcher) {
-            _uiState.update { it.copy(isRefreshingBrowse = true) }
-            try {
-                val result = bridge.fetchOnlineFeed(boundAppContext)
-                result.fold(
-                    onSuccess = { feed ->
-                        _uiState.update {
-                            it.copy(feedData = feed, browseError = null, browseErrorUseDefault = false)
-                        }
-                        _toastEvents.send(PluginsTabToast.BrowseRefreshed)
-                    },
-                    onFailure = { err ->
-                        if (err is CancellationException) throw err
-                        _toastEvents.send(PluginsTabToast.BrowseRefreshFailed(err.message))
-                    },
+                bridge.resetPluginPermissions(
+                    boundAppContext,
+                    boundPermissionStore,
+                    boundPermissionGate,
+                    manifest.id,
                 )
-            } finally {
-                _uiState.update { it.copy(isRefreshingBrowse = false) }
-            }
-        }
-    }
-
-    fun updateSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
-    }
-
-    fun selectDetailPlugin(plugin: PluginIndexItem?) {
-        _uiState.update { it.copy(selectedDetailPlugin = plugin) }
-    }
-
-    fun installOnlinePlugin(plugin: PluginIndexItem) {
-        val repo = boundRepo ?: return
-        vmScope.launch(mainDispatcher) {
-            _uiState.update { it.copy(installingPluginIds = it.installingPluginIds + plugin.id) }
-            try {
-                val result = bridge.downloadAndInstallOnlinePlugin(boundAppContext, repo, plugin)
-                emitInstallToast(result)
-            } finally {
-                _uiState.update { it.copy(installingPluginIds = it.installingPluginIds - plugin.id) }
+                _toastEvents.send(PluginsTabToast.Uninstalled(manifest.name))
             }
         }
     }
