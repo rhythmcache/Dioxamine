@@ -70,7 +70,7 @@ import kotlinx.coroutines.Dispatchers
 fun SettingsScreen(
     vm: AdbViewModel,
     pluginRepo: PluginRepository? = null,
-    permissionStore: PluginPermissionStore? = null,
+    permissionStore: PluginPermissionStore,
 ) {
     val screenOwner = rememberViewModelStoreOwner()
     CompositionLocalProvider(LocalViewModelStoreOwner provides screenOwner) {
@@ -86,21 +86,18 @@ fun SettingsScreen(
 private fun SettingsRoute(
     vm: AdbViewModel,
     pluginRepo: PluginRepository?,
-    permissionStore: PluginPermissionStore?,
+    permissionStore: PluginPermissionStore,
 ) {
     val context = LocalContext.current
     val settingsVm: SettingsViewModel = viewModel()
     val settingsStore = remember(context) { SettingsPreferencesStore.getInstance(context.applicationContext) }
-    val resolvedPermStore = remember(context, permissionStore) {
-        permissionStore ?: PluginPermissionStore(context.applicationContext)
-    }
 
-    remember(settingsVm, settingsStore, pluginRepo, resolvedPermStore) {
+    remember(settingsVm, settingsStore, pluginRepo, permissionStore) {
         settingsVm.bind(
             appContext = context.applicationContext,
             store = settingsStore,
             pluginRepo = pluginRepo,
-            permissionStore = resolvedPermStore,
+            permissionStore = permissionStore,
         )
         true
     }
