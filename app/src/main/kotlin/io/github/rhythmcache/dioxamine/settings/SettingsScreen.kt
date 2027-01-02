@@ -279,6 +279,8 @@ private fun SettingsRoute(
     SettingsContent(
         state = uiState,
         actions = actions,
+        keyFingerprint = vm.keyFingerprint,
+        keyMessage = vm.keyMessage,
         currentTag = currentTag,
         currentSelectedLanguage = currentSelectedLanguage,
         isMonetSupported = isMonetSupported,
@@ -289,6 +291,8 @@ private fun SettingsRoute(
 internal fun SettingsContent(
     state: SettingsUiState,
     actions: SettingsActions,
+    keyFingerprint: String?,
+    keyMessage: String?,
     currentTag: String?,
     currentSelectedLanguage: LanguageOption,
     isMonetSupported: Boolean,
@@ -532,10 +536,10 @@ internal fun SettingsContent(
                         )
                         Spacer(Modifier.height(12.dp))
 
-                        if (vm.keyFingerprint != null) {
+                        if (keyFingerprint != null) {
                             Text(stringResource(R.string.settings_fingerprint_label), style = MaterialTheme.typography.labelMedium)
                             Text(
-                                vm.keyFingerprint!!,
+                                keyFingerprint,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -583,10 +587,10 @@ internal fun SettingsContent(
                             Text(stringResource(R.string.settings_btn_export_key))
                         }
 
-                        if (vm.keyMessage != null) {
+                        if (keyMessage != null) {
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                vm.keyMessage!!,
+                                keyMessage,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
