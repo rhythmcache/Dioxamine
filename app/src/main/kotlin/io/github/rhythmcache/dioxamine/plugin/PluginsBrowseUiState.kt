@@ -18,10 +18,6 @@ data class PluginsBrowseUiState(
 sealed interface PluginsBrowseToast {
     data object Refreshed : PluginsBrowseToast
     data class RefreshFailed(val message: String?) : PluginsBrowseToast
-    data class InstallSuccess(val name: String) : PluginsBrowseToast
-    data class UpdateSuccess(val name: String, val version: String) : PluginsBrowseToast
-    data object UpdateRejected : PluginsBrowseToast
-    data class InstallError(val message: String) : PluginsBrowseToast
 }
 
 @Immutable

@@ -1,8 +1,11 @@
 package io.github.rhythmcache.dioxamine.plugin
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
@@ -29,6 +32,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
@@ -52,12 +56,23 @@ fun PluginsTab(
     permissionStore: PluginPermissionStore? = null,
     onOpenPlugin: (pluginId: String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val activityOwner: ViewModelStoreOwner = remember(context) {
+        var current: Context? = context
+        while (current is ContextWrapper) {
+            if (current is ComponentActivity) break
+            current = current.baseContext
+        }
+        current as? ViewModelStoreOwner
+    } ?: checkNotNull(LocalViewModelStoreOwner.current)
+
     // Scoped inside PluginsTab (not PluginsScreen) because PluginsScreen swaps PluginsTab out
     // for PluginRunnerScreen without a SaveableStateHolder; keeping this owner here preserves
     // resetting tab state when opening a plugin or switching main tabs.
     val tabOwner = rememberViewModelStoreOwner()
     CompositionLocalProvider(LocalViewModelStoreOwner provides tabOwner) {
         PluginsTabRoute(
+            activityOwner = activityOwner,
             repo = repo,
             permissionGate = permissionGate,
             permissionStore = permissionStore,
@@ -68,6 +83,7 @@ fun PluginsTab(
 
 @Composable
 private fun PluginsTabRoute(
+    activityOwner: ViewModelStoreOwner,
     repo: PluginRepository,
     permissionGate: PluginPermissionGate?,
     permissionStore: PluginPermissionStore?,
@@ -75,31 +91,33 @@ private fun PluginsTabRoute(
 ) {
     val context = LocalContext.current
     val tabVm: PluginsTabViewModel = viewModel()
+    val opsVm: PluginOperationsViewModel = viewModel(viewModelStoreOwner = activityOwner)
 
-    remember(tabVm, repo, permissionGate, permissionStore) {
+    remember(tabVm, opsVm, repo, permissionGate, permissionStore) {
         tabVm.bind(
             appContext = context.applicationContext,
             repo = repo,
             permissionGate = permissionGate,
             permissionStore = permissionStore,
+            updatingPluginIdsFlow = opsVm.updatingPluginIds,
         )
         true
     }
 
     val uiState by tabVm.uiState.collectAsStateWithLifecycle(context = Dispatchers.Main.immediate)
 
-    LaunchedEffect(tabVm) {
-        tabVm.toastEvents.collect { event ->
+    LaunchedEffect(opsVm) {
+        opsVm.toastEvents.collect { event ->
             val (message, duration) = when (event) {
-                is PluginsTabToast.InstallSuccess ->
+                is PluginOperationToast.InstallSuccess ->
                     context.getString(R.string.plugins_msg_installed, event.name) to Toast.LENGTH_LONG
-                is PluginsTabToast.UpdateSuccess ->
+                is PluginOperationToast.UpdateSuccess ->
                     context.getString(R.string.plugins_msg_updated, event.name, event.version) to Toast.LENGTH_LONG
-                is PluginsTabToast.UpdateRejected ->
+                is PluginOperationToast.UpdateRejected ->
                     context.getString(R.string.plugins_msg_rejected) to Toast.LENGTH_LONG
-                is PluginsTabToast.InstallError ->
+                is PluginOperationToast.InstallError ->
                     context.getString(R.string.plugins_msg_error, event.message) to Toast.LENGTH_LONG
-                is PluginsTabToast.Uninstalled ->
+                is PluginOperationToast.Uninstalled ->
                     context.getString(R.string.plugin_msg_uninstalled, event.name) to Toast.LENGTH_SHORT
             }
             Toast.makeText(context, message, duration).show()
@@ -111,21 +129,30 @@ private fun PluginsTabRoute(
             contract = ActivityResultContracts.OpenDocument(),
         ) { uri ->
             if (uri != null) {
-                tabVm.installZipUri(uri)
+                opsVm.installZipUri(repo, uri)
             }
         }
 
     val currentOnOpenPlugin by rememberUpdatedState(onOpenPlugin)
-    val actions = remember(tabVm, context, pickZipLauncher) {
+    val actions = remember(tabVm, opsVm, context, pickZipLauncher, repo, permissionGate, permissionStore) {
         PluginsTabActions(
             onSelectTopTab = tabVm::selectTopTab,
             onOpenPlugin = { id -> currentOnOpenPlugin(id) },
             onPickZipClick = { pickZipLauncher.launch(arrayOf("application/zip")) },
-            onUpdatePlugin = tabVm::updatePlugin,
+            onUpdatePlugin = { manifest, updateInfo -> opsVm.updatePlugin(repo, manifest, updateInfo) },
             onShowInfoDialog = tabVm::showInfoDialog,
             onShowPermissionsDialog = tabVm::showPermissionsDialog,
             onShowUninstallConfirm = tabVm::showUninstallConfirm,
-            onConfirmUninstall = tabVm::confirmUninstall,
+            onConfirmUninstall = { manifest ->
+                tabVm.showUninstallConfirm(null)
+                opsVm.uninstallPlugin(
+                    appContext = context.applicationContext,
+                    permissionStore = permissionStore,
+                    permissionGate = permissionGate,
+                    repo = repo,
+                    manifest = manifest,
+                )
+            },
             onSetPermissionPolicy = tabVm::setPermissionPolicy,
             onResetSessionPermission = tabVm::resetSessionPermission,
             onOpenUrl = { url ->
@@ -168,10 +195,11 @@ private fun PluginsTabRoute(
         actions = actions,
         docsAnnotatedText = docsAnnotatedText,
         browseSlot = {
-            // Scoped to the BROWSE branch so leaving Browse resets state and cancels in-flight jobs.
+            // Scoped to the BROWSE branch so leaving Browse resets state and cancels refresh jobs.
             val browseOwner = rememberViewModelStoreOwner()
             CompositionLocalProvider(LocalViewModelStoreOwner provides browseOwner) {
                 PluginsBrowseRoute(
+                    opsVm = opsVm,
                     repo = repo,
                     onOpenUrl = actions.onOpenUrl,
                 )
@@ -182,16 +210,18 @@ private fun PluginsTabRoute(
 
 @Composable
 private fun PluginsBrowseRoute(
+    opsVm: PluginOperationsViewModel,
     repo: PluginRepository,
     onOpenUrl: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val browseVm: PluginsBrowseViewModel = viewModel()
 
-    remember(browseVm, repo) {
+    remember(browseVm, opsVm, repo) {
         browseVm.bind(
             appContext = context.applicationContext,
             repo = repo,
+            installingPluginIdsFlow = opsVm.installingPluginIds,
         )
         true
     }
@@ -207,26 +237,18 @@ private fun PluginsBrowseRoute(
                     val msg = event.message ?: context.getString(R.string.plugins_browse_empty)
                     context.getString(R.string.plugins_browse_refresh_failed, msg) to Toast.LENGTH_LONG
                 }
-                is PluginsBrowseToast.InstallSuccess ->
-                    context.getString(R.string.plugins_msg_installed, event.name) to Toast.LENGTH_LONG
-                is PluginsBrowseToast.UpdateSuccess ->
-                    context.getString(R.string.plugins_msg_updated, event.name, event.version) to Toast.LENGTH_LONG
-                is PluginsBrowseToast.UpdateRejected ->
-                    context.getString(R.string.plugins_msg_rejected) to Toast.LENGTH_LONG
-                is PluginsBrowseToast.InstallError ->
-                    context.getString(R.string.plugins_msg_error, event.message) to Toast.LENGTH_LONG
             }
             Toast.makeText(context, message, duration).show()
         }
     }
 
     val currentOnOpenUrl by rememberUpdatedState(onOpenUrl)
-    val browseActions = remember(browseVm) {
+    val browseActions = remember(browseVm, opsVm, context, repo) {
         PluginsBrowseActions(
             onRefresh = browseVm::refresh,
             onSearchQueryChange = browseVm::updateSearchQuery,
             onSelectDetailPlugin = browseVm::selectDetailPlugin,
-            onInstallPlugin = browseVm::installPlugin,
+            onInstallPlugin = { plugin -> opsVm.installOnlinePlugin(context.applicationContext, repo, plugin) },
             onOpenUrl = { url -> currentOnOpenUrl(url) },
         )
     }

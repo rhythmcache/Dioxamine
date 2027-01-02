@@ -1,19 +1,15 @@
 package io.github.rhythmcache.dioxamine.plugin
 
 import android.content.Context
-import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -25,20 +21,6 @@ internal interface PluginsTabBridge {
     fun installedPluginsFlow(repo: PluginRepository): StateFlow<List<PluginManifest>>
     fun availableUpdatesFlow(repo: PluginRepository): StateFlow<Map<String, PluginUpdateInfo>>
     suspend fun checkForUpdates(repo: PluginRepository)
-    suspend fun installZipUri(repo: PluginRepository, uri: Any): PluginInstallResult
-    suspend fun downloadAndInstallUpdate(
-        repo: PluginRepository,
-        manifest: PluginManifest,
-        updateInfo: PluginUpdateInfo,
-    ): PluginInstallResult
-
-    suspend fun uninstall(repo: PluginRepository, pluginId: String): Boolean
-    fun resetPluginPermissions(
-        appContext: Context?,
-        permissionStore: PluginPermissionStore?,
-        permissionGate: PluginPermissionGate?,
-        pluginId: String,
-    )
 
     fun readPermissionEntries(
         appContext: Context?,
@@ -93,28 +75,6 @@ private object DefaultPluginsTabBridge : PluginsTabBridge {
 
     override suspend fun checkForUpdates(repo: PluginRepository) {
         repo.checkForUpdates()
-    }
-
-    override suspend fun installZipUri(repo: PluginRepository, uri: Any): PluginInstallResult =
-        repo.install(uri as Uri)
-
-    override suspend fun downloadAndInstallUpdate(
-        repo: PluginRepository,
-        manifest: PluginManifest,
-        updateInfo: PluginUpdateInfo,
-    ): PluginInstallResult = repo.downloadAndInstallUpdate(manifest, updateInfo)
-
-    override suspend fun uninstall(repo: PluginRepository, pluginId: String): Boolean =
-        repo.uninstall(pluginId)
-
-    override fun resetPluginPermissions(
-        appContext: Context?,
-        permissionStore: PluginPermissionStore?,
-        permissionGate: PluginPermissionGate?,
-        pluginId: String,
-    ) {
-        resolveStore(appContext, permissionStore, permissionGate).resetPlugin(pluginId)
-        permissionGate?.clearSession(pluginId)
     }
 
     override fun readPermissionEntries(
@@ -179,29 +139,29 @@ class PluginsTabViewModel internal constructor(
     private val _uiState = MutableStateFlow(PluginsTabUiState())
     val uiState: StateFlow<PluginsTabUiState> = _uiState.asStateFlow()
 
-    private val _toastEvents = Channel<PluginsTabToast>(Channel.BUFFERED)
-    val toastEvents: Flow<PluginsTabToast> = _toastEvents.receiveAsFlow()
-
     private var boundRepo: PluginRepository? = null
     private var boundPermissionGate: PluginPermissionGate? = null
     private var boundPermissionStore: PluginPermissionStore? = null
+    private var boundUpdatingIdsFlow: StateFlow<Set<String>>? = null
     private var boundAppContext: Context? = null
     private var repoObserversJob: Job? = null
+    private var updatingObserverJob: Job? = null
     private var dirSizeJob: Job? = null
-    private var isInstallingZip = false
-    private val uninstallingPluginIds = mutableSetOf<String>()
 
     fun bind(
         appContext: Context?,
         repo: PluginRepository,
         permissionGate: PluginPermissionGate?,
         permissionStore: PluginPermissionStore? = null,
+        updatingPluginIdsFlow: StateFlow<Set<String>>? = null,
     ) {
         val context = appContext?.applicationContext
         val repoChanged = boundRepo !== repo
+        val updatingFlowChanged = boundUpdatingIdsFlow !== updatingPluginIdsFlow
         boundRepo = repo
         boundPermissionGate = permissionGate
         boundPermissionStore = permissionStore
+        boundUpdatingIdsFlow = updatingPluginIdsFlow
         boundAppContext = context
 
         if (_uiState.value.pluginsDir == null && context != null) {
@@ -229,6 +189,16 @@ class PluginsTabViewModel internal constructor(
                     updatesFlow.collect { updates ->
                         _uiState.update { it.copy(availableUpdates = updates) }
                     }
+                }
+            }
+        }
+
+        if (updatingFlowChanged && updatingPluginIdsFlow != null) {
+            _uiState.update { it.copy(updatingPluginIds = updatingPluginIdsFlow.value) }
+            updatingObserverJob?.cancel()
+            updatingObserverJob = vmScope.launch(mainDispatcher) {
+                updatingPluginIdsFlow.collect { ids ->
+                    _uiState.update { it.copy(updatingPluginIds = ids) }
                 }
             }
         }
@@ -312,65 +282,5 @@ class PluginsTabViewModel internal constructor(
             showing,
         )
         _uiState.update { it.copy(permissionDialogEntries = entries) }
-    }
-
-    fun installZipUri(uri: Any) {
-        val repo = boundRepo ?: return
-        if (isInstallingZip) return
-        isInstallingZip = true
-        vmScope.launch(mainDispatcher) {
-            try {
-                val result = bridge.installZipUri(repo, uri)
-                emitInstallToast(result)
-            } finally {
-                isInstallingZip = false
-            }
-        }
-    }
-
-    fun updatePlugin(manifest: PluginManifest, updateInfo: PluginUpdateInfo) {
-        val repo = boundRepo ?: return
-        if (manifest.id in _uiState.value.updatingPluginIds) return
-        vmScope.launch(mainDispatcher) {
-            _uiState.update { it.copy(updatingPluginIds = it.updatingPluginIds + manifest.id) }
-            try {
-                val result = bridge.downloadAndInstallUpdate(repo, manifest, updateInfo)
-                emitInstallToast(result)
-            } finally {
-                _uiState.update { it.copy(updatingPluginIds = it.updatingPluginIds - manifest.id) }
-            }
-        }
-    }
-
-    fun confirmUninstall(manifest: PluginManifest) {
-        val repo = boundRepo ?: return
-        _uiState.update { it.copy(uninstallConfirmManifest = null) }
-        if (!uninstallingPluginIds.add(manifest.id)) return
-        vmScope.launch(mainDispatcher) {
-            try {
-                val success = bridge.uninstall(repo, manifest.id)
-                if (success) {
-                    bridge.resetPluginPermissions(
-                        boundAppContext,
-                        boundPermissionStore,
-                        boundPermissionGate,
-                        manifest.id,
-                    )
-                    _toastEvents.send(PluginsTabToast.Uninstalled(manifest.name))
-                }
-            } finally {
-                uninstallingPluginIds.remove(manifest.id)
-            }
-        }
-    }
-
-    private suspend fun emitInstallToast(result: PluginInstallResult) {
-        val toast = when (result) {
-            is PluginInstallResult.Installed -> PluginsTabToast.InstallSuccess(result.manifest.name)
-            is PluginInstallResult.Updated -> PluginsTabToast.UpdateSuccess(result.new.name, result.new.version)
-            is PluginInstallResult.UpdateRejected -> PluginsTabToast.UpdateRejected
-            is PluginInstallResult.Error -> PluginsTabToast.InstallError(result.message)
-        }
-        _toastEvents.send(toast)
     }
 }

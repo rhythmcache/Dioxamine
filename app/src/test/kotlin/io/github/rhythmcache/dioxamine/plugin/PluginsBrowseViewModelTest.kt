@@ -45,12 +45,6 @@ class PluginsBrowseViewModelTest {
             }
             return fetchResult
         }
-
-        override suspend fun downloadAndInstallOnlinePlugin(
-            appContext: Context?,
-            repo: PluginRepository,
-            plugin: PluginIndexItem,
-        ): PluginInstallResult = PluginInstallResult.Error("unused")
     }
 
     private fun testScope(): Pair<CoroutineScope, kotlinx.coroutines.ExecutorCoroutineDispatcher> {
@@ -193,12 +187,6 @@ class PluginsBrowseViewModelTest {
 
                 override suspend fun fetchOnlineFeed(appContext: Context?): Result<CachedPluginFeed> =
                     Result.success(feed)
-
-                override suspend fun downloadAndInstallOnlinePlugin(
-                    appContext: Context?,
-                    repo: PluginRepository,
-                    plugin: PluginIndexItem,
-                ): PluginInstallResult = PluginInstallResult.Error("unused")
             }
 
             val vm = PluginsBrowseViewModel(

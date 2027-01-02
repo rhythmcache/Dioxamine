@@ -516,7 +516,8 @@ internal fun PluginInstalledContent(
                         )
                     }
 
-                    if (pluginDirSize > 0L) {
+                    val pluginDirSize = state.infoDialogDirSizeBytes
+                    if (pluginDirSize == null || pluginDirSize > 0L) {
                         Text(
                             text = stringResource(R.string.plugin_info_size, pluginDirSizeText),
                             style = MaterialTheme.typography.bodyMedium,

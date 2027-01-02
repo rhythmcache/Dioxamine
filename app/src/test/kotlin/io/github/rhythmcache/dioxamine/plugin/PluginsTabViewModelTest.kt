@@ -24,8 +24,6 @@ class PluginsTabViewModelTest {
         val updatesFlow = MutableStateFlow<Map<String, PluginUpdateInfo>>(emptyMap())
         val policies = mutableMapOf<Pair<String, PluginPermission>, PermissionPolicy>()
         val sessionGranted = mutableSetOf<Pair<String, PluginPermission>>()
-        var uninstallResult = true
-        var resetPermissionsCount = 0
         var dirSizeBytes = 4096L
 
         override fun pluginsDir(appContext: Context?): File? = null
@@ -33,25 +31,6 @@ class PluginsTabViewModelTest {
         override fun installedPluginsFlow(repo: PluginRepository): StateFlow<List<PluginManifest>> = installedFlow
         override fun availableUpdatesFlow(repo: PluginRepository): StateFlow<Map<String, PluginUpdateInfo>> = updatesFlow
         override suspend fun checkForUpdates(repo: PluginRepository) {}
-        override suspend fun installZipUri(repo: PluginRepository, uri: Any): PluginInstallResult =
-            PluginInstallResult.Error("unused")
-
-        override suspend fun downloadAndInstallUpdate(
-            repo: PluginRepository,
-            manifest: PluginManifest,
-            updateInfo: PluginUpdateInfo,
-        ): PluginInstallResult = PluginInstallResult.Updated(manifest, manifest.copy(version = "2.0", versionCode = 2))
-
-        override suspend fun uninstall(repo: PluginRepository, pluginId: String): Boolean = uninstallResult
-
-        override fun resetPluginPermissions(
-            appContext: Context?,
-            permissionStore: PluginPermissionStore?,
-            permissionGate: PluginPermissionGate?,
-            pluginId: String,
-        ) {
-            resetPermissionsCount++
-        }
 
         override fun readPermissionEntries(
             appContext: Context?,

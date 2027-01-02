@@ -22,11 +22,6 @@ internal interface PluginsBrowseBridge {
     fun installedPluginsFlow(repo: PluginRepository): StateFlow<List<PluginManifest>>
     fun loadOnlineCache(appContext: Context?): CachedPluginFeed?
     suspend fun fetchOnlineFeed(appContext: Context?): Result<CachedPluginFeed>
-    suspend fun downloadAndInstallOnlinePlugin(
-        appContext: Context?,
-        repo: PluginRepository,
-        plugin: PluginIndexItem,
-    ): PluginInstallResult
 }
 
 private object DefaultPluginsBrowseBridge : PluginsBrowseBridge {
@@ -41,15 +36,6 @@ private object DefaultPluginsBrowseBridge : PluginsBrowseBridge {
     override suspend fun fetchOnlineFeed(appContext: Context?): Result<CachedPluginFeed> {
         val ctx = requireNotNull(appContext) { "Application context is required to fetch plugin feed" }
         return PluginOnlineRepositoryManager(ctx.applicationContext).fetchFromNetwork()
-    }
-
-    override suspend fun downloadAndInstallOnlinePlugin(
-        appContext: Context?,
-        repo: PluginRepository,
-        plugin: PluginIndexItem,
-    ): PluginInstallResult {
-        val ctx = requireNotNull(appContext) { "Application context is required to download plugin" }
-        return downloadAndInstallPlugin(ctx.applicationContext, repo, plugin)
     }
 }
 
@@ -77,14 +63,22 @@ class PluginsBrowseViewModel internal constructor(
     val toastEvents: Flow<PluginsBrowseToast> = _toastEvents.receiveAsFlow()
 
     private var boundRepo: PluginRepository? = null
+    private var boundInstallingIdsFlow: StateFlow<Set<String>>? = null
     private var boundAppContext: Context? = null
     private var repoObserverJob: Job? = null
+    private var installingObserverJob: Job? = null
     private var initialized = false
 
-    fun bind(appContext: Context?, repo: PluginRepository) {
+    fun bind(
+        appContext: Context?,
+        repo: PluginRepository,
+        installingPluginIdsFlow: StateFlow<Set<String>>? = null,
+    ) {
         val context = appContext?.applicationContext
         val repoChanged = boundRepo !== repo
+        val installingFlowChanged = boundInstallingIdsFlow !== installingPluginIdsFlow
         boundRepo = repo
+        boundInstallingIdsFlow = installingPluginIdsFlow
         boundAppContext = context
 
         if (repoChanged) {
@@ -94,6 +88,16 @@ class PluginsBrowseViewModel internal constructor(
             repoObserverJob = vmScope.launch(mainDispatcher) {
                 flow.collect { list ->
                     _uiState.update { it.copy(installedPlugins = list) }
+                }
+            }
+        }
+
+        if (installingFlowChanged && installingPluginIdsFlow != null) {
+            _uiState.update { it.copy(installingPluginIds = installingPluginIdsFlow.value) }
+            installingObserverJob?.cancel()
+            installingObserverJob = vmScope.launch(mainDispatcher) {
+                installingPluginIdsFlow.collect { ids ->
+                    _uiState.update { it.copy(installingPluginIds = ids) }
                 }
             }
         }
@@ -166,25 +170,5 @@ class PluginsBrowseViewModel internal constructor(
 
     fun selectDetailPlugin(plugin: PluginIndexItem?) {
         _uiState.update { it.copy(selectedDetailPlugin = plugin) }
-    }
-
-    fun installPlugin(plugin: PluginIndexItem) {
-        val repo = boundRepo ?: return
-        if (plugin.id in _uiState.value.installingPluginIds) return
-        vmScope.launch(mainDispatcher) {
-            _uiState.update { it.copy(installingPluginIds = it.installingPluginIds + plugin.id) }
-            try {
-                val result = bridge.downloadAndInstallOnlinePlugin(boundAppContext, repo, plugin)
-                val toast = when (result) {
-                    is PluginInstallResult.Installed -> PluginsBrowseToast.InstallSuccess(result.manifest.name)
-                    is PluginInstallResult.Updated -> PluginsBrowseToast.UpdateSuccess(result.new.name, result.new.version)
-                    is PluginInstallResult.UpdateRejected -> PluginsBrowseToast.UpdateRejected
-                    is PluginInstallResult.Error -> PluginsBrowseToast.InstallError(result.message)
-                }
-                _toastEvents.send(toast)
-            } finally {
-                _uiState.update { it.copy(installingPluginIds = it.installingPluginIds - plugin.id) }
-            }
-        }
     }
 }

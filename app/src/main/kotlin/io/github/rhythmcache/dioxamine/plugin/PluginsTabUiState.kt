@@ -25,14 +25,6 @@ data class PluginsTabUiState(
     val uninstallConfirmManifest: PluginManifest? = null,
 )
 
-sealed interface PluginsTabToast {
-    data class InstallSuccess(val name: String) : PluginsTabToast
-    data class UpdateSuccess(val name: String, val version: String) : PluginsTabToast
-    data object UpdateRejected : PluginsTabToast
-    data class InstallError(val message: String) : PluginsTabToast
-    data class Uninstalled(val name: String) : PluginsTabToast
-}
-
 @Immutable
 data class PluginsTabActions(
     val onSelectTopTab: (PluginTopTab) -> Unit,
