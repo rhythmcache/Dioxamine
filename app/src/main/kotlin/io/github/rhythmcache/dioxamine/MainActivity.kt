@@ -153,6 +153,16 @@ fun DioxamineApp(keyDir: File) {
         }
     }
 
+    LaunchedEffect(scrcpyVm) {
+        scrcpyVm.toastEvents.collect { event ->
+            val msgRes = when (event) {
+                is io.github.rhythmcache.dioxamine.scrcpy.ScrcpyToast.ScreenshotSaved -> R.string.scrcpy_screenshot_saved
+                is io.github.rhythmcache.dioxamine.scrcpy.ScrcpyToast.ScreenshotFailed -> R.string.scrcpy_screenshot_failed
+            }
+            Toast.makeText(context, msgRes, Toast.LENGTH_SHORT).show()
+        }
+    }
+
     var isScrcpyFullScreen by remember { mutableStateOf(false) }
     var isPluginActive by remember { mutableStateOf(false) }
 

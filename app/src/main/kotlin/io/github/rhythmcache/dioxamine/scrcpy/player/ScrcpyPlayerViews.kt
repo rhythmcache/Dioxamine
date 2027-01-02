@@ -67,15 +67,9 @@ import androidx.compose.ui.zIndex
 import io.github.rhythmcache.dioxamine.R
 import io.github.rhythmcache.dioxamine.adb.builtin.touchpad.HidKeyCodes
 import io.github.rhythmcache.dioxamine.core.AppLogger
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import io.github.rhythmcache.dioxamine.scrcpy.ControlSide
-import io.github.rhythmcache.dioxamine.scrcpy.recordings.RecordingsManager
 import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyConfig
 import io.github.rhythmcache.dioxamine.scrcpy.ScrcpyPlayerActions
 
@@ -201,32 +195,7 @@ internal fun ScrcpyVideoPlayer(
         try {
             PixelCopy.request(sv, bitmap, { copyResult ->
                 if (copyResult == PixelCopy.SUCCESS) {
-                    if (!coroutineScope.isActive) {
-                        bitmap.recycle()
-                        return@request
-                    }
-                    coroutineScope.launch(Dispatchers.IO, start = CoroutineStart.ATOMIC) {
-                        try {
-                            val savedFile = RecordingsManager.saveScreenshot(appContext, bitmap)
-                            withContext(Dispatchers.Main) {
-                                if (savedFile != null) {
-                                    Toast.makeText(appContext, R.string.scrcpy_screenshot_saved, Toast.LENGTH_SHORT).show()
-                                } else {
-                                    Toast.makeText(appContext, R.string.scrcpy_screenshot_failed, Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                        } catch (e: CancellationException) {
-                            AppLogger.i("SCRCPY_CLIENT", "Screenshot capture coroutine cancelled")
-                            throw e
-                        } catch (e: Exception) {
-                            AppLogger.e("SCRCPY_CLIENT", "Failed to save screenshot: ${e.message}", e)
-                            withContext(Dispatchers.Main) {
-                                Toast.makeText(appContext, R.string.scrcpy_screenshot_failed, Toast.LENGTH_SHORT).show()
-                            }
-                        } finally {
-                            bitmap.recycle()
-                        }
-                    }
+                    currentActions.onSaveScreenshot(bitmap)
                 } else {
                     bitmap.recycle()
                     Toast.makeText(appContext, R.string.scrcpy_screenshot_failed, Toast.LENGTH_SHORT).show()

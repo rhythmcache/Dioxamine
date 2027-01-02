@@ -1,20 +1,31 @@
 package io.github.rhythmcache.dioxamine.scrcpy
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.view.Surface
 import android.view.SurfaceHolder
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import io.github.rhythmcache.adb.AdbClient
 import io.github.rhythmcache.dioxamine.adb.builtin.touchpad.VirtualKeyboardHelper
+import io.github.rhythmcache.dioxamine.core.AppLogger
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import io.github.rhythmcache.dioxamine.scrcpy.config.ScrcpyConfig
+import io.github.rhythmcache.dioxamine.scrcpy.recordings.RecordingsManager
 import io.github.rhythmcache.dioxamine.scrcpy.session.ScrcpySession
 
 @Immutable
@@ -117,11 +128,39 @@ private val DefaultScrcpySessionFactory = ScrcpySessionFactory { appContext, cli
     RealScrcpySessionHandle(session)
 }
 
+sealed interface ScrcpyToast {
+    data object ScreenshotSaved : ScrcpyToast
+    data object ScreenshotFailed : ScrcpyToast
+}
+
+internal fun interface ScrcpyScreenshotBridge {
+    fun save(appContext: Context?, bitmap: Bitmap): Boolean
+}
+
+private val DefaultScrcpyScreenshotBridge = ScrcpyScreenshotBridge { appContext, bitmap ->
+    val context = requireNotNull(appContext) { "Application context is required to save screenshot" }
+    RecordingsManager.saveScreenshot(context, bitmap) != null
+}
+
 class ScrcpyViewModel internal constructor(
-    private val sessionFactory: ScrcpySessionFactory = DefaultScrcpySessionFactory
+    private val sessionFactory: ScrcpySessionFactory = DefaultScrcpySessionFactory,
+    private val screenshotBridge: ScrcpyScreenshotBridge = DefaultScrcpyScreenshotBridge,
+    private val scopeOverride: CoroutineScope? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
-    constructor() : this(sessionFactory = DefaultScrcpySessionFactory)
+    constructor() : this(
+        sessionFactory = DefaultScrcpySessionFactory,
+        screenshotBridge = DefaultScrcpyScreenshotBridge,
+        scopeOverride = null,
+        ioDispatcher = Dispatchers.IO,
+    )
+
+    private val vmScope: CoroutineScope
+        get() = scopeOverride ?: viewModelScope
+
+    private val _toastEvents = Channel<ScrcpyToast>(Channel.BUFFERED)
+    val toastEvents = _toastEvents.receiveAsFlow()
 
     private val _sessionState = MutableStateFlow(ScrcpySessionUiState())
     val sessionState: StateFlow<ScrcpySessionUiState> = _sessionState.asStateFlow()
@@ -383,6 +422,34 @@ class ScrcpyViewModel internal constructor(
 
     fun sendTouchEvent(action: Int, pointerId: Long, x: Float, y: Float, vw: Int, vh: Int) {
         activeSession?.sendTouchEvent(action, pointerId, x, y, vw, vh)
+    }
+
+    fun saveScreenshot(appContext: Context?, bitmap: Bitmap) {
+        saveScreenshotInternal(
+            save = { screenshotBridge.save(appContext, bitmap) },
+            recycle = { bitmap.recycle() },
+        )
+    }
+
+    internal fun saveScreenshotInternal(
+        save: () -> Boolean,
+        recycle: () -> Unit,
+    ) {
+        vmScope.launch(ioDispatcher) {
+            try {
+                val saved = try {
+                    save()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLogger.e("SCRCPY_CLIENT", "Failed to save screenshot: ${e.message}", e)
+                    false
+                }
+                _toastEvents.trySend(if (saved) ScrcpyToast.ScreenshotSaved else ScrcpyToast.ScreenshotFailed)
+            } finally {
+                recycle()
+            }
+        }
     }
 
     suspend fun awaitPreviousTeardown() {

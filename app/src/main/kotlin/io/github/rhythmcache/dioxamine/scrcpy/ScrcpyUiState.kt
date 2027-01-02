@@ -1,5 +1,6 @@
 package io.github.rhythmcache.dioxamine.scrcpy
 
+import android.graphics.Bitmap
 import android.view.SurfaceHolder
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.text.input.TextFieldValue
@@ -33,7 +34,8 @@ internal data class ScrcpyPlayerActions(
     val onKeyEvent: (action: Int, keyCode: Int) -> Unit,
     val onTouchEvent: (action: Int, pointerId: Long, x: Float, y: Float, vw: Int, vh: Int) -> Unit,
     val onSurfaceCreated: (SurfaceHolder) -> Unit,
-    val onSurfaceDestroyed: () -> Unit
+    val onSurfaceDestroyed: () -> Unit,
+    val onSaveScreenshot: (Bitmap) -> Unit,
 )
 
 @Immutable

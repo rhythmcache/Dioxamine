@@ -364,7 +364,8 @@ private fun ScrcpyRoute(
                     deviceKey = currentDeviceKey
                 )
             },
-            onSurfaceDestroyed = scrcpyVm::onSurfaceDestroyed
+            onSurfaceDestroyed = scrcpyVm::onSurfaceDestroyed,
+            onSaveScreenshot = { bitmap -> scrcpyVm.saveScreenshot(context.applicationContext, bitmap) },
         )
     }
 

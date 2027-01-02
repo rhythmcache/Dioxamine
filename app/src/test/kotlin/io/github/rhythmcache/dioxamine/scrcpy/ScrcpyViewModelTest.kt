@@ -6,6 +6,12 @@ import android.view.SurfaceHolder
 import androidx.compose.ui.text.input.TextFieldValue
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -175,5 +181,45 @@ class ScrcpyViewModelTest {
         vm.onSurfaceCreated(dummyHolder, null, client, config, apiLevel = 30, deviceKey = "dev-a")
         assertEquals(0, created)
         assertFalse(vm.sessionState.value.isMirroring)
+    }
+
+    @Test
+    fun saveScreenshotInternal_runsOnIo_emitsToast_andAlwaysRecyclesBitmap() = runBlocking {
+        val ioDisp = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + ioDisp)
+        try {
+            val vm = ScrcpyViewModel(
+                sessionFactory = { _, _, _, _, _, _, _ -> FakeSessionHandle() },
+                scopeOverride = scope,
+                ioDispatcher = ioDisp,
+            )
+            var recycled = 0
+            val latch = java.util.concurrent.CountDownLatch(1)
+            vm.saveScreenshotInternal(
+                save = { true },
+                recycle = {
+                    recycled++
+                    latch.countDown()
+                },
+            )
+            assertTrue(latch.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(1, recycled)
+            assertEquals(ScrcpyToast.ScreenshotSaved, vm.toastEvents.first())
+
+            val failLatch = java.util.concurrent.CountDownLatch(1)
+            vm.saveScreenshotInternal(
+                save = { throw RuntimeException("disk full") },
+                recycle = {
+                    recycled++
+                    failLatch.countDown()
+                },
+            )
+            assertTrue(failLatch.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals(2, recycled)
+            assertEquals(ScrcpyToast.ScreenshotFailed, vm.toastEvents.first())
+        } finally {
+            scope.cancel()
+            ioDisp.close()
+        }
     }
 }
