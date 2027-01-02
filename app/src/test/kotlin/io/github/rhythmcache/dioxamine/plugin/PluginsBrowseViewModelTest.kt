@@ -173,4 +173,64 @@ class PluginsBrowseViewModelTest {
             disp.close()
         }
     }
+
+    @Test
+    fun initFeed_setsIsLoadingTrueDuringCacheRead_andResetsOnCompletion() {
+        val (scope, disp) = testScope()
+        val ioDisp = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        try {
+            val cacheStarted = CountDownLatch(1)
+            val allowCacheReturn = CountDownLatch(1)
+            val feed = CachedPluginFeed(updated = "2027-01-01T00:00:00Z", fetchedAtMs = 1000L, plugins = emptyList())
+            val bridge = object : PluginsBrowseBridge {
+                val installedFlow = MutableStateFlow<List<PluginManifest>>(emptyList())
+                override fun installedPluginsFlow(repo: PluginRepository): StateFlow<List<PluginManifest>> = installedFlow
+                override fun loadOnlineCache(appContext: Context?): CachedPluginFeed? {
+                    cacheStarted.countDown()
+                    allowCacheReturn.await(2, TimeUnit.SECONDS)
+                    return feed
+                }
+
+                override suspend fun fetchOnlineFeed(appContext: Context?): Result<CachedPluginFeed> =
+                    Result.success(feed)
+
+                override suspend fun downloadAndInstallOnlinePlugin(
+                    appContext: Context?,
+                    repo: PluginRepository,
+                    plugin: PluginIndexItem,
+                ): PluginInstallResult = PluginInstallResult.Error("unused")
+            }
+
+            val vm = PluginsBrowseViewModel(
+                bridge = bridge,
+                scopeOverride = scope,
+                mainDispatcher = disp,
+                ioDispatcher = ioDisp,
+            )
+
+            // Trigger initFeed via refresh-guarded bind? Call initFeed indirectly by binding a repo-less mock?
+            // Use reflection to invoke private initFeed() or verify via bind-less path:
+            val initMethod = PluginsBrowseViewModel::class.java.getDeclaredMethod("initFeed")
+            initMethod.isAccessible = true
+            initMethod.invoke(vm)
+
+            assertTrue(cacheStarted.await(2, TimeUnit.SECONDS))
+            assertTrue(vm.uiState.value.isLoading)
+
+            allowCacheReturn.countDown()
+            val ioDone = CountDownLatch(1)
+            ioDisp.executor.execute { ioDone.countDown() }
+            ioDone.await(2, TimeUnit.SECONDS)
+            val mainDone = CountDownLatch(1)
+            disp.executor.execute { mainDone.countDown() }
+            mainDone.await(2, TimeUnit.SECONDS)
+
+            assertFalse(vm.uiState.value.isLoading)
+            assertEquals(feed, vm.uiState.value.feedData)
+        } finally {
+            scope.cancel()
+            disp.close()
+            ioDisp.close()
+        }
+    }
 }

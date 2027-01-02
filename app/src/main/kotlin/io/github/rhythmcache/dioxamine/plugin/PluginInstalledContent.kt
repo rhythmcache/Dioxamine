@@ -427,7 +427,7 @@ internal fun PluginInstalledContent(
             }
         }
 
-        val pluginDirSize = state.infoDialogDirSizeBytes ?: 0L
+        val pluginDirSizeText = state.infoDialogDirSizeBytes?.let { formatFileSize(it) } ?: "…"
 
         AlertDialog(
             onDismissRequest = { actions.onShowInfoDialog(null) },
@@ -518,7 +518,7 @@ internal fun PluginInstalledContent(
 
                     if (pluginDirSize > 0L) {
                         Text(
-                            text = stringResource(R.string.plugin_info_size, formatFileSize(pluginDirSize)),
+                            text = stringResource(R.string.plugin_info_size, pluginDirSizeText),
                             style = MaterialTheme.typography.bodyMedium,
                         )
                     }

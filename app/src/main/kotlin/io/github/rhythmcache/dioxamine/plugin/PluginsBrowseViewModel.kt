@@ -106,14 +106,14 @@ class PluginsBrowseViewModel internal constructor(
 
     private fun initFeed() {
         vmScope.launch(mainDispatcher) {
-            val cached = withContext(ioDispatcher) {
-                bridge.loadOnlineCache(boundAppContext)
-            }
-            if (cached != null) {
-                _uiState.update { it.copy(feedData = cached) }
-            } else {
-                _uiState.update { it.copy(isLoading = true) }
-                try {
+            _uiState.update { it.copy(isLoading = true) }
+            try {
+                val cached = withContext(ioDispatcher) {
+                    bridge.loadOnlineCache(boundAppContext)
+                }
+                if (cached != null) {
+                    _uiState.update { it.copy(feedData = cached) }
+                } else {
                     val result = bridge.fetchOnlineFeed(boundAppContext)
                     result.fold(
                         onSuccess = { feed ->
@@ -129,15 +129,15 @@ class PluginsBrowseViewModel internal constructor(
                             }
                         },
                     )
-                } finally {
-                    _uiState.update { it.copy(isLoading = false) }
                 }
+            } finally {
+                _uiState.update { it.copy(isLoading = false) }
             }
         }
     }
 
     fun refresh() {
-        if (_uiState.value.isRefreshing) return
+        if (_uiState.value.isRefreshing || _uiState.value.isLoading) return
         vmScope.launch(mainDispatcher) {
             _uiState.update { it.copy(isRefreshing = true) }
             try {
